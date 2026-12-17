@@ -106,6 +106,7 @@ pub(crate) async fn cmd_duplicate(
     args: &DuplicateArgs,
 ) -> Result<(), CommandError> {
     let mut workspace_command = command.workspace_helper(ui).await?;
+    let selection = ui.progress().stage("Selecting commits to duplicate");
     let to_duplicate: Vec<CommitId> =
         if !args.revisions_pos.is_empty() || !args.revisions_opt.is_empty() {
             workspace_command
@@ -118,6 +119,7 @@ pub(crate) async fn cmd_duplicate(
         .try_collect()
         .await?; // in reverse topological order
     if to_duplicate.is_empty() {
+        drop(selection);
         writeln!(ui.status(), "No revisions to duplicate.")?;
         return Ok(());
     }
@@ -192,6 +194,7 @@ pub(crate) async fn cmd_duplicate(
             .try_collect()?
     };
 
+    drop(selection);
     let num_to_duplicate = to_duplicate.len();
     let DuplicateCommitsStats {
         duplicated_commits,

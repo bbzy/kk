@@ -56,6 +56,7 @@ prepare a clean Git working tree.
 
 Synchronization reports its stages, selection counts, object-copy/reuse progress,
 lock waits, concurrent-change retries, reference changes and a completion summary
-on stderr. Progress updates are limited to once per second, with phase boundaries
-and final counts always reported. Use the existing global `--quiet` option to
-suppress status output. Exported commit IDs remain on stdout for scripts.
+on stderr. A terminal shows one updating line. Redirected stderr records
+long-running phases and repeats the current progress every 10 seconds. Use
+`--no-progress` to keep publication results and the completion summary, or
+`--quiet` to suppress status output. Exported commit IDs remain on stdout for scripts.

@@ -102,14 +102,12 @@ pub(crate) async fn cmd_clean(
         current_directory: &cwd,
         dry_run: args.dry_run,
     };
-    let action = if args.dry_run {
-        "Would remove"
+    let (action, phase) = if args.dry_run {
+        ("Would remove", "Previewing ignored files")
     } else {
-        "Removed"
+        ("Removed", "Cleaning ignored files")
     };
-    let progress = ui
-        .progress()
-        .start("Scanning ignored files", "matches", None);
+    let progress = ui.progress().start(phase, "paths", None);
     local
         .clean_ignored(&options, |path| {
             progress.advance(1);

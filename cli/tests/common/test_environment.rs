@@ -133,10 +133,16 @@ impl TestEnvironment {
     /// Use `run_jj_with()` to run command within customized environment.
     #[must_use]
     pub fn new_jj_cmd(&self) -> assert_cmd::Command {
+        assert_cmd::Command::from_std(self.new_jj_process())
+    }
+
+    /// Use the same environment for commands whose output must be read live.
+    #[must_use]
+    pub fn new_jj_process(&self) -> std::process::Command {
         // Cross-built runners can use a collected native executable instead of
         // the build host's compile-time path. Cargo's usual path remains default.
         let jj_path = crate::common::test_binary!("kk");
-        let mut cmd = assert_cmd::Command::new(jj_path);
+        let mut cmd = std::process::Command::new(jj_path);
         cmd.current_dir(&self.env_root);
         cmd.env_clear();
         cmd.env("COLUMNS", "100");

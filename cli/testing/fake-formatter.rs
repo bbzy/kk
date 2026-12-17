@@ -131,6 +131,20 @@ fn split_even_length_line(line: &str) -> String {
 
 fn main() -> ExitCode {
     let args: Args = Args::parse();
+    if let Some(root) = std::env::var_os("KK_TEST_FORMATTER_GATE") {
+        let root = PathBuf::from(root);
+        std::fs::write(root.join("ready"), []).unwrap();
+        let start = std::time::Instant::now();
+        while !root.join("resume").exists() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(15));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    if std::env::var_os("KK_TEST_SLOW_FORMATTER")
+        .is_some_and(|mode| mode != "after-tee" || args.tee.iter().any(|path| path.exists()))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(750));
+    }
     // Code formatters tend to print errors before printing the result.
     if let Some(data) = args.stderr {
         eprint!("{data}");

@@ -21,6 +21,7 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::thread;
 
 use bstr::BStr;
@@ -29,11 +30,13 @@ use itertools::Itertools as _;
 use jj_core::merge::Diff;
 use jj_core::progress::Progress;
 use jj_core::progress::Task;
+use jj_core::progress::TerminalSuspension;
 use jj_core::ref_name::GitRefNameBuf;
 use jj_core::ref_name::RefNameBuf;
 use jj_core::ref_name::RemoteName;
 use jj_git_backend::git_backend::GitBackend;
 use jj_local_util::subprocess_util::suppress_console_window;
+use regex::bytes::Regex;
 use thiserror::Error;
 
 use crate::git::GitFetchDepth;
@@ -346,7 +349,7 @@ impl GitSubprocessContext {
             command.arg("--no-auto-maintenance");
         }
         if callback.needs_progress() {
-            command.arg("--progress");
+            request_progress(&mut command);
         }
         match depth {
             Some(GitFetchDepth::Depth(depth)) => {
@@ -372,7 +375,7 @@ impl GitSubprocessContext {
                 .chain(negative_refspecs.iter().map(|x| x.to_git_format())),
         );
 
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
 
         parse_git_fetch_output(&output)
     }
@@ -405,7 +408,7 @@ impl GitSubprocessContext {
             ));
         }
         if callback.needs_progress() {
-            command.arg("--progress");
+            request_progress(&mut command);
         }
         command
             .arg("--")
@@ -416,7 +419,7 @@ impl GitSubprocessContext {
             )
             .arg(target);
         command.stdout(Stdio::piped());
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
         if !output.status.success() {
             if let Some(remote) = parse_no_such_remote(&output.stderr) {
                 return Err(GitSubprocessError::NoSuchRepository(remote));
@@ -484,7 +487,7 @@ impl GitSubprocessContext {
         );
         command.args(names.iter().map(|name| format!("refs/heads/{name}")));
         command.stdout(Stdio::piped());
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
         if !output.status.success() {
             return Err(external_git_error(&output.stderr));
         }
@@ -559,7 +562,7 @@ impl GitSubprocessContext {
         // offer more context
         command.args(["push", "--porcelain", "--no-verify"]);
         if callback.needs_progress() {
-            command.arg("--progress");
+            request_progress(&mut command);
         }
         command.args(
             options
@@ -581,7 +584,7 @@ impl GitSubprocessContext {
                 .map(|r| r.refspec.to_git_format_not_forced()),
         );
 
-        let output = wait_with_progress(self.spawn_cmd(command)?, callback)?;
+        let output = run_with_progress(self, command, callback)?;
 
         parse_git_push_output(output)
     }
@@ -1014,6 +1017,12 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
     child.wait_with_output().map_err(GitSubprocessError::Wait)
 }
 
+/// Git splits a meter across lines when it inherits a narrow terminal's
+/// COLUMNS. Only kk should wrap or truncate the parsed progress information.
+pub(crate) fn request_progress(command: &mut Command) {
+    command.arg("--progress").env("COLUMNS", "256");
+}
+
 /// Like `wait_with_output()`, but also emits sideband data through callback.
 ///
 /// Git remotes can send custom messages on fetch and push, which the `git`
@@ -1031,40 +1040,51 @@ fn wait_with_output(child: Child) -> Result<Output, GitSubprocessError> {
 /// ```
 ///
 /// The returned `stderr` content does not include sideband messages.
-pub(crate) fn wait_with_progress(
-    child: Child,
+fn run_with_progress(
+    context: &GitSubprocessContext,
+    command: Command,
     callback: &mut dyn GitSubprocessCallback,
 ) -> Result<Output, GitSubprocessError> {
-    wait_with_streams(child, callback, None)
+    let meter = Meter::before_spawn(callback.transfer_progress());
+    wait_with_streams(context.spawn_cmd(command)?, callback, meter, None)
 }
 
 /// LFS meters are written to stdout, unlike Git's porcelain and stderr.
 pub(crate) fn wait_with_lfs_progress(
     child: Child,
     callback: &mut dyn GitSubprocessCallback,
+    target: &str,
+    meter: Meter,
 ) -> Result<Output, GitSubprocessError> {
-    let progress = callback.transfer_progress();
-    wait_with_streams(child, callback, Some(progress))
+    wait_with_streams(
+        child,
+        callback,
+        Meter::new(Progress::default()),
+        Some((target, meter)),
+    )
 }
 
 fn wait_with_streams(
     mut child: Child,
     callback: &mut dyn GitSubprocessCallback,
-    lfs: Option<Progress>,
+    stderr_meter: Meter,
+    lfs: Option<(&str, Meter)>,
 ) -> Result<Output, GitSubprocessError> {
     let streams = thread::scope(|s| -> io::Result<_> {
         drop(child.stdin.take());
         let mut child_stdout = child.stdout.take().expect("stdout should be piped");
         let mut child_stderr = child.stderr.take().expect("stderr should be piped");
+        let (lfs_target, lfs_progress) = lfs.unzip();
         let thread = s.spawn(move || -> io::Result<_> {
-            if let Some(progress) = lfs {
+            if let Some(progress) = lfs_progress {
                 return read_transfer_output(child_stdout, progress);
             }
             let mut buf = Vec::new();
             child_stdout.read_to_end(&mut buf)?;
             Ok(buf)
         });
-        let stderr = read_to_end_with_progress(&mut child_stderr, callback)?;
+        let stderr =
+            read_to_end_with_progress(&mut child_stderr, callback, lfs_target, stderr_meter)?;
         let stdout = thread.join().expect("reader thread wouldn't panic")?;
         Ok((stdout, stderr))
     })
@@ -1113,9 +1133,10 @@ impl GitProgress {
 
 /// Current rate and byte count are already calculated by the transport.
 /// Keep them as displayed (the protocol uses human-readable units).
-struct Meter {
+pub(crate) struct Meter {
     observer: Progress,
-    current: Option<(&'static str, u64)>,
+    prompt: Option<TerminalSuspension>,
+    current: Option<(&'static str, Option<u64>)>,
     task: Task,
 }
 
@@ -1123,8 +1144,18 @@ impl Meter {
     fn new(observer: Progress) -> Self {
         Self {
             observer,
+            prompt: None,
             current: None,
             task: Task::default(),
+        }
+    }
+
+    /// Credential helpers can open the controlling terminal even with both
+    /// streams piped. Let them own it until transfer activity starts.
+    pub(crate) fn before_spawn(observer: Progress) -> Self {
+        Self {
+            prompt: Some(observer.suspend_terminal()),
+            ..Self::new(observer)
         }
     }
 
@@ -1132,11 +1163,15 @@ impl Meter {
         let line = line.strip_prefix(b"remote: ").unwrap_or(line).trim();
         // Side effects of requesting Git progress on a pipe. Suppress only
         // the transport's statistics, preserving messages from remote hooks.
-        if line.starts_with(b"Delta compression using up to ")
-            || (line.starts_with(b"Total ")
-                && line.contains_str(b" (delta ")
-                && line.contains_str(b", reused "))
-        {
+        static STATISTICS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(concat!(
+                r"^(?:Delta compression using up to [0-9]+ threads?|",
+                r"Total [0-9]+ \(delta [0-9]+\), reused [0-9]+ \(delta [0-9]+\)",
+                r"(?:, pack-reused [0-9]+(?: \(from [0-9]+\))?)?)$",
+            ))
+            .unwrap()
+        });
+        if STATISTICS.is_match(line) {
             return true;
         }
         let Some((prefix, body)) = line.split_once_str(":") else {
@@ -1147,25 +1182,30 @@ impl Meter {
             b"Uploading LFS objects" => "Uploading LFS objects",
             b"Receiving objects" => "Receiving objects",
             b"Writing objects" => "Writing objects",
+            b"Unpacking objects" => "Unpacking objects",
             b"Enumerating objects" => "Enumerating objects",
             b"Counting objects" => "Counting objects",
             b"Compressing objects" => "Compressing objects",
             b"Resolving deltas" => "Resolving deltas",
             _ => return false,
         };
-        let Some((done, total)) = read_progress_line(body) else {
-            // Git doesn't know the final number while enumerating objects.
-            return matches!(prefix, b"Enumerating objects" | b"Counting objects")
-                && body
-                    .trim()
-                    .strip_suffix(b", done.")
-                    .unwrap_or(body.trim())
-                    .to_str()
-                    .is_ok_and(|s| s.parse::<u64>().is_ok());
+        let (done, total) = if let Some((done, total)) = read_progress_line(body) {
+            (done, Some(total))
+        } else if matches!(prefix, b"Enumerating objects" | b"Counting objects") {
+            // Git counts up without a denominator while enumerating.
+            let body = body.trim();
+            let count = body.strip_suffix(b", done.").unwrap_or(body);
+            let Some(done) = count.to_str().ok().and_then(|s| s.parse::<u64>().ok()) else {
+                return false;
+            };
+            (done, None)
+        } else {
+            return false;
         };
+        self.prompt = None;
         if self.current != Some((name, total)) {
             self.current = Some((name, total));
-            self.task = self.observer.start(name, "objects", Some(total));
+            self.task = self.observer.start(name, "objects", total);
         }
         if let Some((_, tail)) = body.split_once_str(")") {
             let detail = tail.trim().strip_prefix(b", ").unwrap_or_default();
@@ -1175,23 +1215,33 @@ impl Meter {
             }
         }
         self.task.set(done);
+        // A pre-receive hook can keep the pipe open long after Git finishes
+        // writing the pack. Return to the enclosing operation immediately.
+        if body.ends_with(b", done.") || body.contains_str(b", completed with ") {
+            self.task = Task::default();
+            self.current = None;
+        }
         true
     }
 }
 
 /// Read a meter stream while the process is running. Only retain diagnostics.
-fn read_transfer_output(src: impl Read, progress: Progress) -> io::Result<Vec<u8>> {
+fn read_transfer_output(src: impl Read, mut meter: Meter) -> io::Result<Vec<u8>> {
     let mut reader = BufReader::new(src);
     let mut data = Vec::new();
-    let mut meter = Meter::new(progress);
+    let mut skip_lf = false;
     loop {
         let start = data.len();
         read_until_cr_or_lf(&mut reader, &mut data)?;
         if data.len() == start {
             return Ok(data);
         }
-        if meter.consume(&data[start..]) {
+        let line = &data[start..];
+        if (skip_lf && line == b"\n") || meter.consume(line) {
+            skip_lf = line.ends_with(b"\r");
             data.truncate(start);
+        } else {
+            skip_lf = false;
         }
     }
 }
@@ -1202,15 +1252,13 @@ pub(crate) fn fetch_with_progress(
     mut command: Command,
     progress: &Progress,
 ) -> Result<(), GitSubprocessError> {
-    if !progress.is_enabled() {
-        return output(command).map(drop);
-    }
+    let meter = Meter::before_spawn(progress.clone());
     let mut child = command
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| GitSubprocessError::External(err.to_string()))?;
-    let result = read_transfer_output(child.stderr.take().unwrap(), progress.clone());
+    let result = read_transfer_output(child.stderr.take().unwrap(), meter);
     let status = child.wait().map_err(GitSubprocessError::Wait)?;
     let diagnostics = result.map_err(GitSubprocessError::Wait)?;
     if !status.success() {
@@ -1224,11 +1272,13 @@ pub(crate) fn fetch_with_progress(
 fn read_to_end_with_progress<R: Read>(
     src: R,
     callback: &mut dyn GitSubprocessCallback,
+    lfs_target: Option<&str>,
+    mut meter: Meter,
 ) -> io::Result<Vec<u8>> {
     let mut reader = BufReader::new(src);
     let mut data = Vec::new();
     let mut progress = GitProgress::default();
-    let mut meter = Meter::new(callback.transfer_progress());
+    let mut skip_lf = false;
 
     loop {
         // progress sent through sideband channel may be terminated by \r
@@ -1239,15 +1289,36 @@ fn read_to_end_with_progress<R: Read>(
             break;
         }
 
+        // Do not block on a lookahead after CR: the process may be waiting
+        // for user input. Consume a following LF only for a discarded record.
+        if skip_lf && line == b"\n" {
+            skip_lf = false;
+            data.truncate(start);
+            continue;
+        }
+        skip_lf = line.ends_with(b"\r");
+        // kk has already announced this operation. Forwarding the piped
+        // announcement can overwrite a prompt written directly to the tty.
+        // A failed lookup may start with the same words, so match it exactly.
+        if let Some(target) = lfs_target
+            && line.trim_end().strip_prefix(b"Fetching reference ") == Some(target.as_bytes())
+        {
+            data.truncate(start);
+            continue;
+        }
         // capture error messages which will be interpreted by caller
         if ERROR_PREFIXES.iter().any(|prefix| line.starts_with(prefix)) {
-            reader.read_to_end(&mut data)?;
+            // A concurrent pack transfer can keep writing meters after an
+            // error. Retain the exact diagnostic continuation, including CRLF.
+            data.extend(read_transfer_output(reader, meter)?);
             break;
         }
 
         // io::Error coming from callback shouldn't be propagated as an error of
         // "read" operation. The error is suppressed for now.
-        if meter.observer.is_enabled() && meter.consume(line) {
+        // Keep legacy progress callbacks, but discard unsolicited meters
+        // from wrappers even when the user did not request progress.
+        if (meter.observer.is_enabled() || !callback.needs_progress()) && meter.consume(line) {
             data.truncate(start);
         } else if update_progress(line, &mut progress.objects, b"Receiving objects:")
             || update_progress(line, &mut progress.deltas, b"Resolving deltas:")
@@ -1266,10 +1337,12 @@ fn read_to_end_with_progress<R: Read>(
             data.truncate(start);
         } else if let Some(message) = line.strip_prefix(b"remote: ") {
             let (body, term) = trim_sideband_line(message);
+            skip_lf = false;
             callback.remote_sideband(body, term).ok();
             data.truncate(start);
         } else {
             let (body, term) = trim_sideband_line(line);
+            skip_lf = false;
             callback.local_sideband(body, term).ok();
             data.truncate(start);
         }
@@ -1278,15 +1351,11 @@ fn read_to_end_with_progress<R: Read>(
 }
 
 fn update_progress(line: &[u8], progress: &mut (u64, u64), prefix: &[u8]) -> bool {
-    if let Some(line) = line.strip_prefix(prefix) {
-        if let Some((frac, total)) = read_progress_line(line) {
-            *progress = (frac, total);
-        }
-
-        true
-    } else {
-        false
-    }
+    let Some(counts) = line.strip_prefix(prefix).and_then(read_progress_line) else {
+        return false;
+    };
+    *progress = counts;
+    true
 }
 
 fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
@@ -1313,19 +1382,21 @@ fn read_until_cr_or_lf<R: io::BufRead + ?Sized>(
     }
 }
 
-/// Read progress lines of the form: `<text> (<frac>/<total>)`
-/// Ensures that frac < total
+/// Match just the body of a Git or Git LFS meter. Parenthesized numbers
+/// also occur in hook diagnostics, so validate the entire line.
 fn read_progress_line(line: &[u8]) -> Option<(u64, u64)> {
-    // isolate the part between parenthesis
-    let (_prefix, suffix) = line.split_once_str("(")?;
-    let (fraction, _suffix) = suffix.split_once_str(")")?;
-
-    // split over the '/'
-    let (frac_str, total_str) = fraction.split_once_str("/")?;
-
-    // parse to integers
-    let frac = frac_str.to_str().ok()?.parse().ok()?;
-    let total = total_str.to_str().ok()?.parse().ok()?;
+    static METER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(?:[0-9]{1,2}|100)% +)?\(([0-9]+)/([0-9]+)\)",
+            r"(?:, [0-9.]+ (?:bytes?|[kKMGTPE]?i?B)",
+            r"(?: +\| +[0-9.]+ (?:bytes?|[kKMGTPE]?i?B)/s)?)?",
+            r"(?:, done\.|, completed with [0-9]+ local objects?\.)?$",
+        ))
+        .unwrap()
+    });
+    let captures = METER.captures(line.trim())?;
+    let frac = captures[1].to_str().ok()?.parse().ok()?;
+    let total = captures[2].to_str().ok()?.parse().ok()?;
     (frac <= total).then_some((frac, total))
 }
 
@@ -1394,6 +1465,7 @@ Done";
 
     #[derive(Debug, Default)]
     struct GitSubprocessCapture {
+        no_progress: bool,
         progress: Vec<GitProgress>,
         local_sideband: Vec<BString>,
         remote_sideband: Vec<BString>,
@@ -1401,7 +1473,7 @@ Done";
 
     impl GitSubprocessCallback for GitSubprocessCapture {
         fn needs_progress(&self) -> bool {
-            true
+            !self.no_progress
         }
 
         fn progress(&mut self, progress: &GitProgress) -> io::Result<()> {
@@ -1710,6 +1782,126 @@ Done";
     }
 
     #[test]
+    fn progress_does_not_consume_hook_diagnostics() {
+        let sample = b"remote: Writing objects: rejected by policy (1/2)\n\
+            remote: Counting objects: check failed (1/3)\n\
+            remote: Total time (delta 10), reused cache unavailable\n\
+            Resolving deltas: 100% (4/4), completed with errors.\n\
+            Unpacking objects: rejected (1/2)\n\
+            Delta compression using up to the configured limit failed\n";
+        let observer = Progress::new(|_| panic!("unexpected progress event"));
+        let result = read_transfer_output(&sample[..], Meter::new(observer)).unwrap();
+        assert_eq!(result, sample);
+        let mut capture = GitSubprocessCapture::default();
+        read_to_end_with_progress(
+            &sample[..],
+            &mut capture,
+            None,
+            Meter::new(Progress::default()),
+        )
+        .unwrap();
+        assert_eq!(
+            capture.remote_sideband[0],
+            "Writing objects: rejected by policy (1/2)"
+        );
+        assert_eq!(
+            capture.remote_sideband[2],
+            "Counting objects: check failed (1/3)"
+        );
+    }
+
+    #[test]
+    fn progress_completion_returns_to_enclosing_phase_before_eof() {
+        use jj_core::progress::Event;
+        let finished = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = finished.clone();
+        let mut meter = Meter::new(Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                seen.lock().unwrap().push(phase.position());
+            }
+        }));
+        for batch in 1..=2 {
+            assert!(meter.consume(b"Writing objects: 100% (4/4)\r"));
+            assert_eq!(finished.lock().unwrap().len(), batch - 1);
+            assert!(meter.consume(b"Writing objects: 100% (4/4), 2 KiB | 1 KiB/s, done.\n"));
+            assert_eq!(finished.lock().unwrap().len(), batch);
+        }
+        assert_eq!(*finished.lock().unwrap(), [4, 4]);
+    }
+
+    #[test]
+    fn progress_after_error_finishes_the_active_transfer_before_eof() {
+        use std::io::Write as _;
+
+        use jj_core::progress::Event;
+        let (done, finished) = std::sync::mpsc::channel();
+        let meter = Meter::new(Progress::new(move |event| {
+            if let Event::Finish(phase) = event {
+                done.send(phase.position()).unwrap();
+            }
+        }));
+        let (reader, mut writer) = io::pipe().unwrap();
+        thread::scope(|scope| {
+            let reading = scope.spawn(move || {
+                read_to_end_with_progress(reader, &mut GitSubprocessCapture::default(), None, meter)
+            });
+            writer
+                .write_all(
+                    b"Writing objects: 50% (2/4)\rerror: rejected\n\
+                      Writing objects: 100% (4/4), done.\n",
+                )
+                .unwrap();
+            let count = finished.recv_timeout(std::time::Duration::from_secs(5));
+            drop(writer);
+            assert_eq!(reading.join().unwrap().unwrap(), b"error: rejected\n");
+            assert_eq!(count.unwrap(), 4);
+        });
+    }
+
+    #[test]
+    fn progress_after_error_does_not_pollute_diagnostics() {
+        let sample = b"error: transfer failed\r\nReceiving objects: 50% (2/4)\r\ndetails\nlast";
+        let expected = b"error: transfer failed\r\ndetails\nlast";
+        let meter = || Meter::new(Progress::default());
+        assert_eq!(
+            read_transfer_output(&sample[..], meter()).unwrap(),
+            expected
+        );
+        let mut capture = GitSubprocessCapture {
+            no_progress: true,
+            ..Default::default()
+        };
+        let diagnostics =
+            read_to_end_with_progress(&sample[..], &mut capture, None, meter()).unwrap();
+        assert_eq!(diagnostics, expected);
+        assert!(capture.local_sideband.is_empty());
+    }
+
+    #[test]
+    fn no_progress_hides_unsolicited_meters_only() {
+        let sample = b"remote: Enumerating objects: 42, done.\r\n\
+            Writing objects: 50% (1/2)\r\
+            remote: Counting objects: policy check failed (1/3)\n";
+        let mut callback = GitSubprocessCapture {
+            no_progress: true,
+            ..Default::default()
+        };
+        read_to_end_with_progress(
+            &sample[..],
+            &mut callback,
+            None,
+            Meter::new(Progress::default()),
+        )
+        .unwrap();
+        assert!(callback.local_sideband.is_empty());
+        assert!(callback.progress.is_empty());
+        assert_eq!(
+            callback.remote_sideband,
+            ["Counting objects: policy check failed (1/3)", "\n"]
+        );
+    }
+
+    #[test]
     fn progress_stream_keeps_diagnostics_and_handles_both_transports() {
         use jj_core::progress::Event;
         let phases = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1724,12 +1916,17 @@ Done";
                 ));
             }
         });
-        let sample = b"remote: Counting objects:  50% (1/2)\r\
+        let sample = b"Delta compression using up to 4 threads\n\
+            remote: Total 12 (delta 3), reused 9 (delta 2), pack-reused 0 (from 0)\n\
+            remote: Enumerating objects: 10\rremote: Enumerating objects: 24, done.\n\
+            remote: Counting objects:  50% (1/2)\r\
             remote: Counting objects: 100% (2/2), done.\n\
+            Unpacking objects: 100% (7/7), done.\r\n\
+            Resolving deltas: 100% (4/4), completed with 2 local objects.\n\
             Uploading LFS objects:  20% (1/5), 64 KB | 8 KB/s\r\
             Downloading LFS objects: malformed\n\
             failed transfer without newline";
-        let diagnostics = read_transfer_output(&sample[..], progress).unwrap();
+        let diagnostics = read_transfer_output(&sample[..], Meter::new(progress)).unwrap();
         assert_eq!(
             diagnostics,
             b"Downloading LFS objects: malformed\nfailed transfer without newline"
@@ -1737,7 +1934,15 @@ Done";
         assert_eq!(
             *phases.lock().unwrap(),
             [
+                ("Enumerating objects".to_owned(), 24, None, String::new()),
                 ("Counting objects".to_owned(), 2, Some(2), String::new()),
+                ("Unpacking objects".to_owned(), 7, Some(7), String::new()),
+                (
+                    "Resolving deltas".to_owned(),
+                    4,
+                    Some(4),
+                    "completed with 2 local objects.".to_owned()
+                ),
                 (
                     "Uploading LFS objects".to_owned(),
                     1,
@@ -1752,7 +1957,13 @@ Done";
     fn test_read_to_end_with_progress() {
         let read = |sample: &[u8]| {
             let mut callback = GitSubprocessCapture::default();
-            let output = read_to_end_with_progress(&mut &sample[..], &mut callback).unwrap();
+            let output = read_to_end_with_progress(
+                &mut &sample[..],
+                &mut callback,
+                None,
+                Meter::new(Progress::default()),
+            )
+            .unwrap();
             (output, callback)
         };
         const DUMB_SUFFIX: &str = "        ";
@@ -1811,15 +2022,9 @@ Done";
 
     #[test]
     fn test_read_progress_line() {
-        assert_eq!(
-            read_progress_line(b"Receiving objects: (42/100)\r"),
-            Some((42, 100))
-        );
-        assert_eq!(
-            read_progress_line(b"Resolving deltas: (0/1000)\r"),
-            Some((0, 1000))
-        );
-        assert_eq!(read_progress_line(b"Receiving objects: (420/100)\r"), None);
+        assert_eq!(read_progress_line(b"(42/100)\r"), Some((42, 100)));
+        assert_eq!(read_progress_line(b"(0/1000)\r"), Some((0, 1000)));
+        assert_eq!(read_progress_line(b"(420/100)\r"), None);
         assert_eq!(
             read_progress_line(b"remote: this is something else\n"),
             None

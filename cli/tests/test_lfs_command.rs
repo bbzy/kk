@@ -509,6 +509,21 @@ fn test_lfs_fetch_selected_paths() -> TestResult {
     assert!(objects[5].exists());
     assert!(!work.root().join("sparse.bin").exists());
 
+    // The generic git-lfs exit message does not identify the missing object.
+    // Keep the preceding diagnostic even if normal status is suppressed.
+    let before_failure = recorded_commit(&work);
+    let relative = objects[5].strip_prefix(work.git_dir()).unwrap();
+    fs::remove_file(remote.git_dir().join(relative))?;
+    fs::remove_file(&objects[5])?;
+    let oid = objects[5].file_name().unwrap().to_str().unwrap();
+    for flag in ["--quiet", "--no-progress"] {
+        let out = work.run_jj([flag, "lfs", "fetch", "sparse.bin"]);
+        assert!(!out.status.success(), "{out}");
+        assert!(out.stderr.raw().contains(oid), "{out}");
+        assert!(!out.stderr.raw().contains("[progress]"), "{out}");
+    }
+    assert_eq!(recorded_commit(&work), before_failure);
+
     Ok(())
 }
 

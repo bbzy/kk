@@ -222,6 +222,7 @@ pub(crate) async fn cmd_fix(
         workspace_command.settings(),
         &workspace_command.env().fileset_parse_context_for_config(),
     )?;
+    let selection = ui.progress().stage("Selecting commits to fix");
     let target_expr = if args.source.is_empty() {
         let revs = workspace_command.settings().get_string("revsets.fix")?;
         workspace_command.parse_revset(ui, &RevisionArg::from(revs))?
@@ -271,6 +272,7 @@ pub(crate) async fn cmd_fix(
     print_unmatched_explicit_paths(ui, tx.base_workspace_helper(), &fileset_expression, &trees)
         .await?;
 
+    drop(selection);
     let summary = fix_files(
         commit_ids,
         &matcher,

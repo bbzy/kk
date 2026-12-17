@@ -136,7 +136,6 @@ pub async fn split_hunks_to_trees(
         .progress()
         .start("Analyzing changes to absorb", "files", None);
     while let Some(entry) = diff_stream.next().await {
-        progress.advance(1);
         let left_path = entry.path.source();
         let right_path = entry.path.target();
         let values = entry.values?;
@@ -147,11 +146,15 @@ pub async fn split_hunks_to_trees(
                 value.copy_id,
             ),
             // New file should have no destinations
-            Ok(None) => continue,
+            Ok(None) => {
+                progress.advance(1);
+                continue;
+            }
             Err(reason) => {
                 selected_trees
                     .skipped_paths
                     .push((left_path.to_owned(), reason));
+                progress.advance(1);
                 continue;
             }
         };
@@ -162,6 +165,7 @@ pub async fn split_hunks_to_trees(
                 selected_trees
                     .skipped_paths
                     .push((right_path.to_owned(), reason));
+                progress.advance(1);
                 continue;
             }
         };
@@ -213,6 +217,7 @@ pub async fn split_hunks_to_trees(
             };
             tree_builder.set_or_remove(left_path.to_owned(), new_tree_value);
         }
+        progress.advance(1);
     }
 
     Ok(selected_trees)

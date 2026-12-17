@@ -6,6 +6,7 @@ use std::process::Command;
 
 use test_case::test_case;
 
+use crate::common::LiveCommand;
 use crate::common::TestEnvironment;
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -493,6 +494,35 @@ fn reference_change_while_waiting_is_revalidated() {
 }
 
 #[test]
+fn synchronization_reports_consecutive_lock_waits() {
+    let env = TestEnvironment::default();
+    env.run_jj_in(".", ["init", "repo"]).success();
+    let dir = env.work_dir("repo");
+    git(dir.root(), &["init"]);
+    let path = dir.root().join(".git");
+    let shallow = path.join("shallow.lock");
+    let branch = path.join("refs/heads/feature.lock");
+    std::fs::write(&shallow, []).unwrap();
+    std::fs::write(&branch, []).unwrap();
+    let child = env
+        .new_jj_process()
+        .current_dir(dir.root())
+        .args(["sync-to-git", "--bookmarks"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut live = LiveCommand::new(child);
+    let first = live.wait_for("shallow.lock");
+    std::fs::remove_file(shallow).unwrap();
+    let second = live.wait_for("Waiting for Git reference locks");
+    std::fs::remove_file(branch).unwrap();
+    let stderr = live.finish();
+    assert!(first && second, "{stderr}");
+}
+
+#[test]
 fn synchronization_reports_phases_and_keeps_stdout_machine_readable() {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "repo"]).success();
@@ -509,13 +539,19 @@ fn synchronization_reports_phases_and_keeps_stdout_machine_readable() {
     assert_eq!(summaries.stdout.raw(), exported.stdout.raw());
     assert!(!summaries.stderr.raw().contains("Starting kk -> Git"));
     assert!(summaries.stderr.raw().contains("Finished kk -> Git"));
+    assert!(summaries.stderr.raw().contains("References published:"));
+    assert!(!summaries.stderr.raw().contains("Copying Git objects"));
+    assert!(exported.stderr.raw().contains("Git objects, reused"));
     for phase in [
         "Starting kk -> Git",
         "Resolving kk revisions",
         "Validating kk commits",
+        "Checking Git index",
         "Scanning snapshot objects",
         "Copying Git objects",
         "Updating shallow boundaries",
+        "Reading current Git reference IDs",
+        "Preparing Git reference transaction",
         "Publishing Git references",
         "Finished kk -> Git",
     ] {
@@ -589,8 +625,10 @@ fn quiet_suppresses_git_lock_wait_status() {
     assert!(output.stderr.raw().is_empty(), "{output}");
 }
 
-#[test]
-fn quiet_suppresses_repository_lock_wait_status() {
+#[test_case("--quiet")]
+#[test_case("--no-progress")]
+#[test_case("--no-pager")]
+fn repository_lock_wait_status(option: &str) {
     let env = TestEnvironment::default();
     env.run_jj_in(".", ["init", "repo"]).success();
     let dir = env.work_dir("repo");
@@ -601,15 +639,40 @@ fn quiet_suppresses_repository_lock_wait_status() {
         .open(dir.root().join(".kk/repo/maintenance.lock"))
         .unwrap();
     lock.lock().unwrap();
-    let thread = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        lock.unlock().unwrap();
-    });
-    let output = dir
-        .run_jj(["--quiet", "sync-from-git", "--branches"])
-        .success();
-    thread.join().unwrap();
-    assert!(output.stderr.raw().is_empty(), "{output}");
+    let child = env
+        .new_jj_process()
+        .current_dir(dir.root())
+        .args([option, "sync-from-git", "--branches"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut live = LiveCommand::new(child);
+    let reported = if option == "--no-pager" {
+        live.wait_for("maintenance.lock")
+    } else {
+        // Suppressed output cannot signal readiness. Hold past the display delay.
+        std::thread::sleep(std::time::Duration::from_millis(850));
+        false
+    };
+    lock.unlock().unwrap();
+    let stderr = live.finish();
+    if option == "--quiet" {
+        assert!(stderr.is_empty(), "{stderr}");
+    } else if option == "--no-progress" {
+        assert!(!stderr.contains("maintenance.lock"), "{stderr}");
+        assert!(stderr.contains("Finished Git -> kk"), "{stderr}");
+    } else {
+        assert!(reported, "{stderr}");
+        assert_eq!(
+            stderr
+                .matches("Waiting for repository maintenance lock")
+                .count(),
+            1,
+            "{stderr}"
+        );
+    }
 }
 
 #[test_case("sha1")]

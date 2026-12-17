@@ -77,7 +77,7 @@ pub(crate) async fn cmd_bundle(
             }
         });
     }
-    let _progress = ui.progress().stage("Preparing bundle");
+    let preparing = ui.progress().stage("Preparing bundle");
     if let BundleCommand::Apply(args) = args {
         let mut raw = command.load_workspace()?;
         if bundle::snapshot::recover_boundaries(raw.repo_path(), raw.repo_loader())
@@ -104,7 +104,8 @@ pub(crate) async fn cmd_bundle(
             }
             let repo = raw.repo_loader().load_at_head(None).await?;
             let options = GitSettings::from_settings(raw.settings())?.to_subprocess_options();
-            let _progress = ui.progress().stage("Validating snapshot bundle");
+            drop(preparing);
+            let validating = ui.progress().stage("Validating snapshot bundle");
             bundle::snapshot::stage_in_workspace(
                 &repo,
                 &args.file,
@@ -119,10 +120,12 @@ pub(crate) async fn cmd_bundle(
             drop(repo);
             raw = command.load_workspace()?;
             let repo = raw.repo_loader().load_at_head(None).await?;
-            let _publish = ui.progress().stage("Publishing snapshot bundle");
+            drop(validating);
+            let publish = ui.progress().stage("Publishing snapshot bundle");
             let result = bundle::snapshot::publish(raw.repo_path(), &repo)
                 .await
                 .map_err(user_error)?;
+            drop(publish);
             return report_apply(ui, result);
         }
     }
@@ -139,7 +142,8 @@ pub(crate) async fn cmd_bundle(
             for id in ids.iter().rev() {
                 commits.push(workspace.repo().store().get_commit_async(id).await?);
             }
-            let _progress = ui.progress().stage("Packing bundle");
+            drop(preparing);
+            let packing = ui.progress().stage("Packing bundle");
             bundle::pack(
                 workspace.repo().as_ref(),
                 &commits,
@@ -149,6 +153,7 @@ pub(crate) async fn cmd_bundle(
             )
             .await
             .map_err(user_error)?;
+            drop(packing);
             writeln!(
                 ui.status(),
                 "Packed {} commits into {}.",
@@ -164,7 +169,8 @@ pub(crate) async fn cmd_bundle(
             };
             let root = workspace.workspace_root().to_owned();
             let mut tx = workspace.start_transaction();
-            let _progress = ui.progress().stage("Applying bundle");
+            drop(preparing);
+            let applying = ui.progress().stage("Applying bundle");
             let result = bundle::apply_in_workspace(
                 tx.repo_mut(),
                 &args.file,
@@ -185,6 +191,7 @@ pub(crate) async fn cmd_bundle(
                     .await
                     .map_err(user_error)?;
             }
+            drop(applying);
             report_apply(ui, result)?;
         }
         BundleCommand::SyncTo(_) | BundleCommand::SyncFrom(_) | BundleCommand::SyncReceive => {

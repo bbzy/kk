@@ -9,6 +9,9 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use clap_complete::ArgValueCompleter;
@@ -35,6 +38,7 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt as _;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt as _;
+use tokio::sync::oneshot;
 
 use crate::cli_util::CommandHelper;
 use crate::cli_util::RevisionArg;
@@ -537,6 +541,7 @@ async fn send_with_checkout(
     checkout: Checkout<'_>,
 ) -> Result<Option<String>, CommandError> {
     let (host, path) = parse_destination(destination)?;
+    let preparing = ui.progress().stage("Preparing sync request");
     let inventory = plan.inventory();
     let request = Request {
         version: if inventory.modules.is_empty() {
@@ -555,13 +560,19 @@ async fn send_with_checkout(
             Checkout::Current(id) => Some(id.to_owned()),
         },
     };
-    let _ssh = ui.progress().stage("Waiting for SSH peer");
-    let mut child = start_ssh(&host)?;
+    drop(inventory);
+    drop(preparing);
+    let prompt = ui.progress().suspend_terminal();
+    let ssh = ui.progress().stage("Waiting for SSH peer");
+    let (mut child, diagnostics) = start_ssh(ui, &host)?;
     let result: Result<_, CommandError> = async {
         let mut input = child.stdin.take().expect("piped SSH stdin");
         let mut output = child.stdout.take().expect("piped SSH stdout");
         expect_hello(&mut output).await?;
+        diagnostics.authenticated.store(true, Ordering::Relaxed);
+        drop(prompt);
         write_frame(&mut input, &request).await?;
+        drop(ssh);
         let (commits, lfs, edited) = send_transfer(
             ui,
             repo,
@@ -580,7 +591,9 @@ async fn send_with_checkout(
     if result.is_err() {
         drop(child.kill().await);
     }
-    let status = finish_ssh(&mut child).await?;
+    let closing = ui.progress().stage("Closing SSH connection");
+    let status = finish_ssh(&mut child, diagnostics).await?;
+    drop(closing);
     let (commits, lfs, edited) = result?;
     if !status.success() {
         return Err(user_error(format!(
@@ -632,14 +645,18 @@ pub(super) async fn pull(
         revisions: args.revisions.clone(),
         no_edit: args.no_edit,
     };
-    let _ssh = ui.progress().stage("Waiting for SSH peer");
-    let mut child = start_ssh(&host)?;
+    let prompt = ui.progress().suspend_terminal();
+    let ssh = ui.progress().stage("Waiting for SSH peer");
+    let (mut child, diagnostics) = start_ssh(ui, &host)?;
     let result: Result<_, CommandError> = async {
         let mut input = child.stdout.take().expect("piped SSH stdout");
         let mut output = child.stdin.take().expect("piped SSH stdin");
         expect_hello(&mut input).await?;
+        diagnostics.authenticated.store(true, Ordering::Relaxed);
+        drop(prompt);
         write_frame(&mut output, &request).await?;
-        let _progress = ui.progress().stage("Waiting for remote inventory");
+        drop(ssh);
+        let waiting = ui.progress().stage("Waiting for remote inventory");
         let (object_format, edit, modules) = match read_reply(&mut input)
             .await
             .map_err(|err| err.hinted("The remote kk must support bundle sync-from."))?
@@ -676,6 +693,7 @@ pub(super) async fn pull(
                 Vec::new()
             },
         };
+        drop(waiting);
         let done = receive_transfer(
             ui,
             command,
@@ -687,6 +705,7 @@ pub(super) async fn pull(
             None,
         )
         .await?;
+        let _waiting = ui.progress().stage("Waiting for remote confirmation");
         if !matches!(read_reply(&mut input).await?, Reply::Finished) {
             return Err(user_error("Expected remote sync completion"));
         }
@@ -699,7 +718,9 @@ pub(super) async fn pull(
         drop(child.kill().await);
     }
 
-    let status = finish_ssh(&mut child).await?;
+    let closing = ui.progress().stage("Closing SSH connection");
+    let status = finish_ssh(&mut child, diagnostics).await?;
+    drop(closing);
     let done = result.map_err(|err: CommandError| {
         err.hinted(
             "Local commits may already be published; retry sync-from to finish synchronization.",
@@ -731,28 +752,122 @@ pub(super) async fn pull(
     Ok(())
 }
 
-async fn finish_ssh(child: &mut tokio::process::Child) -> io::Result<std::process::ExitStatus> {
-    match bounded_io(child.wait()).await {
+struct SshDiagnostics {
+    authenticated: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    finished: oneshot::Receiver<()>,
+}
+
+async fn finish_ssh(
+    child: &mut tokio::process::Child,
+    diagnostics: SshDiagnostics,
+) -> io::Result<std::process::ExitStatus> {
+    let status = match bounded_io(child.wait()).await {
         Ok(status) => Ok(status),
         Err(err) => {
             drop(child.kill().await);
             Err(err)
         }
-    }
+    };
+    // Account only for time spent waiting for a descendant to close the
+    // pipe. A slow downstream consumer must still receive queued SSH errors.
+    diagnostics.exited.store(true, Ordering::Relaxed);
+    drop(diagnostics.finished.await);
+    status
 }
 
-fn start_ssh(host: &str) -> Result<tokio::process::Child, CommandError> {
+fn start_ssh(ui: &Ui, host: &str) -> Result<(tokio::process::Child, SshDiagnostics), CommandError> {
     let mut process = std::process::Command::new("ssh");
     process
         .args(["-T", "--", host, "kk bundle sync-receive"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stdout(Stdio::piped());
+    let (done, finished) = oneshot::channel();
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
+    if ui.progress().is_enabled() {
+        let (mut reader, writer) = io::pipe()?;
+        process.stderr(writer);
+        // Isolate both blocking operations from the protocol runtime. On
+        // Windows even a cancelled Tokio process-pipe read can prevent
+        // runtime shutdown. The reader holds no UI or runtime resources.
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("kk-ssh-stderr".into())
+            .spawn(move || {
+                let mut buf = [0; 8192];
+                loop {
+                    match io::Read::read(&mut reader, &mut buf) {
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) | Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })?;
+        let suspend = ui.progress_suspender();
+        let ready = authenticated.clone();
+        let stopped = exited.clone();
+        std::thread::Builder::new()
+            .name("kk-ssh-forward".into())
+            .spawn(move || {
+                let mut line = None;
+                let mut remaining = Duration::from_secs(1);
+                while !done.is_closed() && !remaining.is_zero() {
+                    let draining = stopped.load(Ordering::Relaxed);
+                    let start = std::time::Instant::now();
+                    let next = rx.recv_timeout(remaining.min(crate::progress::INITIAL_DELAY));
+                    if draining {
+                        remaining = remaining.saturating_sub(start.elapsed());
+                    }
+                    match next {
+                        Ok(bytes) => {
+                            // Forward a prompt immediately, protecting it from
+                            // both dynamic frames and redirected log lines.
+                            line.get_or_insert_with(&suspend);
+                            drop(io::stderr().write_all(&bytes));
+                            if bytes.ends_with(b"\n") {
+                                line = None;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if draining {
+                                break;
+                            }
+                            // Hello and stderr may arrive in either order.
+                            // A wrapper may read the answer from /dev/tty,
+                            // leaving no newline in the diagnostic stream.
+                            if ready.load(Ordering::Relaxed) && line.is_some() {
+                                drop(writeln!(io::stderr()));
+                                line = None;
+                            }
+                        }
+                    }
+                }
+                if line.is_some() {
+                    drop(writeln!(io::stderr()));
+                }
+                drop(line);
+                let _ = done.send(());
+            })?;
+    }
     jj_lib::subprocess_util::suppress_console_window(&mut process);
-    tokio::process::Command::from(process)
+    let child = tokio::process::Command::from(process)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|err| user_error_with_message("Failed to start SSH", err))
+        .map_err(|err| user_error_with_message("Failed to start SSH", err))?;
+    Ok((
+        child,
+        SshDiagnostics {
+            authenticated,
+            exited,
+            finished,
+        },
+    ))
 }
 
 async fn expect_hello(input: &mut (impl AsyncRead + Unpin)) -> Result<(), CommandError> {
@@ -831,8 +946,8 @@ async fn send_transfer(
     cancel: Cancellation<'_>,
 ) -> Result<(usize, usize, Option<String>), CommandError> {
     cancel.check()?;
-    let inventory = plan.inventory();
     let negotiation = ui.progress().stage("Comparing sync inventories");
+    let inventory = plan.inventory();
     write_list(output, &inventory.commits).await?;
     write_list(output, &inventory.objects).await?;
     write_list(output, &inventory.lfs).await?;
@@ -872,7 +987,9 @@ async fn send_transfer(
         return Err(user_error("Sync bundle exceeds the transfer budget"));
     }
     cancel.check()?;
+    let announcing = ui.progress().stage("Sending transfer header");
     write_frame(output, &Transfer { bytes }).await?;
+    drop(announcing);
     if bytes != 0 {
         writeln!(ui.progress_status(), "Sending one bundle ({bytes} bytes).")?;
         let progress = ui.progress().start("Sending bundle", "bytes", Some(bytes));
@@ -1167,6 +1284,7 @@ async fn receive_transfer(
             "Sync edit target is outside the offered history",
         ));
     }
+    let negotiation = ui.progress().stage("Negotiating missing sync objects");
     let workspace = open_destination(ui, command, path, &inventory.object_format).await?;
     let missing = bundle::sync::missing_in_workspace_cancellable(
         workspace.repo().as_ref(),
@@ -1191,6 +1309,7 @@ async fn receive_transfer(
         write_list(output, &module.objects).await?;
         write_list(output, &module.lfs).await?;
     }
+    drop(negotiation);
     let waiting = ui.progress().stage("Waiting for remote bundle");
     let transfer: Transfer = read_frame(input).await?;
     drop(waiting);
@@ -1221,6 +1340,7 @@ async fn receive_transfer(
         {
             return Err(user_error("Truncated sync bundle; no commits were applied"));
         }
+        let _saving = ui.progress().stage("Saving received bundle");
         staged.flush().await?;
         staged.sync_all().await?;
     }

@@ -398,9 +398,12 @@ async fn fetch_new_remote(
             depth.map(git::GitFetchDepth::Depth),
         )?;
         drop(transfer);
-        let _import = ui.progress().stage("Importing Git references");
+        let importing = ui.progress().stage("Importing Git references");
         let import_stats = git_fetch.import_refs_for_clone().await?;
+        drop(importing);
 
+        let _prompt = ui.progress().suspend_terminal();
+        let _lookup = ui.progress().stage("Querying default Git branch");
         let default_branch = git_fetch.get_default_branch(remote_name)?;
         (default_branch, import_stats)
     };

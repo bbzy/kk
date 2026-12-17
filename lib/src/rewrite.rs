@@ -972,6 +972,11 @@ pub async fn duplicate_commits(
 
     let target_commit_ids: IndexSet<_> = target_commit_ids.iter().cloned().collect();
 
+    let progress = mut_repo.store().progress().start(
+        "Duplicating commits",
+        "commits",
+        Some(target_commit_ids.len() as u64),
+    );
     let connected_target_commits: Vec<_> =
         RevsetExpression::commits(target_commit_ids.iter().cloned().collect_vec())
             .connected()
@@ -1013,11 +1018,6 @@ pub async fn duplicate_commits(
 
     // Topological order ensures that any parents of the original commit are
     // either not in `target_commits` or were already duplicated.
-    let progress = mut_repo.store().progress().start(
-        "Duplicating commits",
-        "commits",
-        Some(target_commit_ids.len() as u64),
-    );
     for original_commit_id in target_commit_ids.iter().rev() {
         let original_commit = mut_repo
             .store()
@@ -1054,6 +1054,7 @@ pub async fn duplicate_commits(
         progress.advance(1);
     }
 
+    drop(progress);
     // Replace the original commit IDs in `target_head_ids` with the duplicated
     // commit IDs.
     let target_head_ids = target_head_ids

@@ -51,11 +51,11 @@ pub(crate) fn cmd_sync_current(
         .build()?
         .block_on(async {
             let workspace = command.workspace_helper(ui).await?;
+            let preparing = ui.progress().stage("Preparing current revision");
             let commit = workspace
                 .get_wc_commit()
                 .await?
                 .ok_or_else(|| user_error("Source workspace has no current commit"))?;
-            let _progress = ui.progress().stage("Preparing current revision");
             let plan = SyncPlan::prepare_current(
                 workspace.repo().as_ref(),
                 &commit,
@@ -64,6 +64,7 @@ pub(crate) fn cmd_sync_current(
             .await
             .map_err(user_error)?;
             command.finish_workspace_read_preparation()?;
+            drop(preparing);
 
             let id = commit.id().hex();
             let child = sync::send_current(ui, &workspace, &plan, &args.destination, &id).await?;

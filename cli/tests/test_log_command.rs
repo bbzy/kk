@@ -61,7 +61,8 @@ fn test_log_shared_query_matches_uncached_filters() {
                 let filtered =
                     format!("--config=revsets.log=\"({scope}) & description(regex:'.*')\"");
                 let run = |config: &str| {
-                    let mut args = vec!["log", &priority, config];
+                    // Compare raw diagnostics independently of scan timing.
+                    let mut args = vec!["log", "--no-progress", &priority, config];
                     if !options.contains(&"--count") {
                         args.extend(["-T", template]);
                     }

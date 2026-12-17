@@ -85,3 +85,57 @@ pub fn create_commit_with_files(
         .run_jj(["bookmark", "create", "-r@", name])
         .success();
 }
+
+/// Read stderr while the test still holds a resource the child needs to finish.
+pub struct LiveCommand {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    reader: std::thread::JoinHandle<()>,
+    stderr: String,
+}
+
+impl LiveCommand {
+    pub fn new(mut child: std::process::Child) -> Self {
+        use std::io::BufRead as _;
+
+        let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+        let (send, lines) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                if stderr.read_line(&mut line).unwrap() == 0 || send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            lines,
+            reader,
+            stderr: String::new(),
+        }
+    }
+
+    // Return on timeout so the caller can always release its locks before asserting.
+    pub fn wait_for(&mut self, expected: &str) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                break;
+            };
+            self.stderr.push_str(&line);
+            if line.contains(expected) {
+                return self.child.try_wait().unwrap().is_none();
+            }
+        }
+        false
+    }
+
+    pub fn finish(mut self) -> String {
+        let output = self.child.wait_with_output().unwrap();
+        self.reader.join().unwrap();
+        self.stderr.extend(self.lines);
+        assert!(output.status.success(), "{}", self.stderr);
+        self.stderr
+    }
+}

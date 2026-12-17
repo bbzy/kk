@@ -732,7 +732,7 @@ fn fetch_quarantined(
         ])
         .arg(format!("--depth={depth}"));
     if progress.is_enabled() {
-        command.arg("--progress");
+        crate::git_subprocess::request_progress(&mut command);
     }
     command
         .args(["--", remote.as_str()])
@@ -916,6 +916,7 @@ pub fn download_fetch(
             remote.as_str(),
             &format!("refs/heads/{branch}"),
         ]);
+        let _prompt = progress.suspend_terminal();
         let _lookup = progress.stage("Resolving remote snapshot");
         let listing = output(command).map_err(|err| invalid(err.to_string()))?;
         let name = format!("refs/heads/{branch}");
@@ -950,7 +951,6 @@ pub fn download_fetch(
         if !selected.insert(CommitId::from_bytes(oid.as_bytes())) {
             continue;
         }
-        verify.advance(1);
         let raw = staged
             .find_commit(oid)
             .map_err(|err| invalid(err.to_string()))?;
@@ -980,6 +980,7 @@ pub fn download_fetch(
         objects.extend(tree_objects(&staged, roots)?);
         objects.insert(oid);
         metadata.push((id, commit));
+        verify.advance(1);
     }
     Ok(DownloadedFetch {
         staged,

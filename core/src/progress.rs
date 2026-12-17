@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
@@ -32,23 +33,52 @@ pub enum Event {
     Start(Arc<Phase>),
     /// The caller left the operation, including on error or cancellation.
     Finish(Arc<Phase>),
+    /// A foreground process may be prompting on the controlling terminal.
+    SuspendTerminal,
+    /// The corresponding foreground process has released the terminal.
+    ResumeTerminal,
+}
+
+/// Keeps dynamic output off the terminal without suppressing progress logs.
+#[must_use]
+pub struct TerminalSuspension {
+    observer: Progress,
+}
+
+impl Drop for TerminalSuspension {
+    fn drop(&mut self) {
+        if let Some(observe) = &self.observer.0 {
+            observe(Event::ResumeTerminal);
+        }
+    }
 }
 
 /// Live counters sampled by a progress observer.
 pub struct Phase {
     /// Description of the work in progress.
     pub name: Cow<'static, str>,
-    /// Unit counted, or an empty string for an indeterminate phase.
+    /// Initial unit, or an empty string for an indeterminate phase.
     pub unit: &'static str,
-    /// Total when known without a second traversal.
+    /// Total when known at the start of the phase.
     pub total: Option<u64>,
     /// Start of this phase.
     pub started: Instant,
+    discovered_unit: OnceLock<&'static str>,
+    discovered_total: OnceLock<u64>,
     position: AtomicU64,
     detail: Mutex<String>,
 }
 
 impl Phase {
+    /// Effective unit and total, including a counter added after discovery.
+    pub fn counter(&self) -> (&'static str, Option<u64>) {
+        let total = self.total.or_else(|| self.discovered_total.get().copied());
+        (
+            self.discovered_unit.get().copied().unwrap_or(self.unit),
+            total,
+        )
+    }
+
     /// Number of items processed.
     pub fn position(&self) -> u64 {
         self.position.load(Relaxed)
@@ -71,6 +101,16 @@ impl Progress {
         self.0.is_some()
     }
 
+    /// Pause terminal rendering while a subprocess owns the current line.
+    pub fn suspend_terminal(&self) -> TerminalSuspension {
+        if let Some(observe) = &self.0 {
+            observe(Event::SuspendTerminal);
+        }
+        TerminalSuspension {
+            observer: self.clone(),
+        }
+    }
+
     /// Starts a phase without a known amount of work.
     pub fn stage(&self, name: impl Into<Cow<'static, str>>) -> Task {
         self.start(name, "", None)
@@ -89,6 +129,8 @@ impl Progress {
                 unit,
                 total,
                 started: Instant::now(),
+                discovered_unit: OnceLock::new(),
+                discovered_total: OnceLock::new(),
                 position: AtomicU64::new(0),
                 detail: Mutex::default(),
             });
@@ -125,6 +167,24 @@ impl Task {
             && phase.position.fetch_add(1, Relaxed).is_multiple_of(256)
         {
             self.detail(label);
+        }
+    }
+
+    /// Attach a counter without restarting the timer. The unit and the
+    /// total can become known at different times during a traversal.
+    pub fn set_counter(&self, unit: &'static str, total: Option<u64>) {
+        if let Some(phase) = &self.phase {
+            let current = if phase.unit.is_empty() {
+                *phase.discovered_unit.get_or_init(|| unit)
+            } else {
+                phase.unit
+            };
+            if current == unit
+                && phase.total.is_none()
+                && let Some(total) = total
+            {
+                phase.discovered_total.get_or_init(|| total);
+            }
         }
     }
 

@@ -22,6 +22,7 @@ use jj_lib::progress::Phase;
 use jj_lib::progress::Progress;
 use jj_lib::progress::Task;
 use jj_lib::repo_path::RepoPath;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::cleanup_guard::CleanupGuard;
 use crate::text_util;
@@ -34,7 +35,7 @@ const LOG_INTERVAL: Duration = Duration::from_secs(10);
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 const CLEAR: &str = "\r\x1b[2K";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Manager {
     pub(crate) reporter: Progress,
     display: Option<Arc<Display>>,
@@ -59,6 +60,8 @@ struct State {
 impl State {
     fn update(&mut self, event: Event) {
         match event {
+            Event::SuspendTerminal => self.suspended += 1,
+            Event::ResumeTerminal => self.suspended -= 1,
             Event::Start(phase) => self.active.push(phase),
             Event::Finish(phase) => self.active.retain(|p| !Arc::ptr_eq(p, &phase)),
         }
@@ -116,15 +119,23 @@ struct Driver {
 
 impl Driver {
     fn observe(&self, event: Event) {
+        let terminal_event = matches!(event, Event::SuspendTerminal | Event::ResumeTerminal);
+        if terminal_event && !self.terminal {
+            return;
+        }
         let clear = {
             let mut state = self.display.state.lock().unwrap();
-            let clear = matches!(&event, Event::Finish(p)
+            let clear = matches!(event, Event::SuspendTerminal)
+                || matches!(&event, Event::Finish(p)
                 if state.last_phase.as_ref().is_some_and(|last| Arc::ptr_eq(p, last)));
             state.update(event);
             clear
         };
         if clear {
             self.display.clear();
+        }
+        if terminal_event {
+            return;
         }
         if let Some(worker) = self.worker.get_or_init(|| {
             let display = self.display.clone();
@@ -151,6 +162,15 @@ impl Drop for Driver {
 }
 
 impl Display {
+    fn stop(&self) {
+        // No worker may start another frame after the pager or signal handler
+        // has cleared this one. Never wait for stderr while holding state.
+        let state = self.state.lock().unwrap();
+        self.stopped.store(true, Relaxed);
+        drop(state);
+        self.clear();
+    }
+
     fn clear(&self) {
         if self.visible.load(Relaxed) {
             let mut out = io::stderr().lock();
@@ -163,7 +183,7 @@ impl Display {
 
     fn run(self: Arc<Self>, terminal: bool) {
         let guard = self.clone();
-        let _cleanup = terminal.then(|| CleanupGuard::new(move || guard.clear()));
+        let _cleanup = terminal.then(|| CleanupGuard::new(move || guard.stop()));
         let output = ProgressOutput::for_stderr();
         while !self.stopped.load(Relaxed) {
             let delay = {
@@ -239,8 +259,7 @@ impl Manager {
 
     pub(crate) fn stop(&self) {
         if let Some(display) = &self.display {
-            display.stopped.store(true, Relaxed);
-            display.clear();
+            display.stop();
         }
     }
 }
@@ -269,29 +288,31 @@ fn bytes(value: u64) -> String {
 fn format_progress(phase: &Phase, elapsed: Duration, width: Option<usize>) -> String {
     let done = phase.position();
     let mut line = phase.name.to_string();
-    let total = phase.total.filter(|&n| n > 0);
+    let (unit, total) = phase.counter();
+    let total = total.filter(|&n| n > 0);
     if let Some(n) = total {
-        let ratio = (done as f64 / n as f64).min(1.0);
-        write!(line, " {:3}%", (ratio * 100.0) as u64).unwrap();
+        let percent = u128::from(done.min(n)) * 100 / u128::from(n);
+        write!(line, " {percent:3}%").unwrap();
         if width.is_some_and(|w| w >= 85) {
+            let ratio = (done as f64 / n as f64).min(1.0);
             line.push_str(" [");
             draw_progress(ratio as f32, &mut line, 14);
             line.push(']');
         }
     }
-    if phase.unit == "bytes" {
+    if unit == "bytes" {
         write!(line, " {}", bytes(done)).unwrap();
         if let Some(n) = total {
             write!(line, "/{}", bytes(n)).unwrap();
         }
         let rate = (done as f64 / elapsed.as_secs_f64().max(0.001)) as u64;
         write!(line, " | {}/s", bytes(rate)).unwrap();
-    } else if !phase.unit.is_empty() {
+    } else if !unit.is_empty() {
         write!(line, " {done}").unwrap();
         if let Some(n) = total {
             write!(line, "/{n}").unwrap();
         }
-        write!(line, " {}", phase.unit).unwrap();
+        write!(line, " {unit}").unwrap();
     }
     let detail = phase.detail();
     if !detail.is_empty() {
@@ -300,7 +321,18 @@ fn format_progress(phase: &Phase, elapsed: Duration, width: Option<usize>) -> St
     line.retain(|c| !c.is_control());
     let time = format!(" {}s", elapsed.as_secs());
     if let Some(w) = width {
-        let (short, _) = text_util::elide_end(&line, "...", w.saturating_sub(time.len() + 1));
+        let available = w.saturating_sub(time.len() + 1);
+        let mut budget = available;
+        let short = loop {
+            let (text, _) = text_util::elide_end(&line, "...", budget);
+            // Variation selectors in filenames can make an emoji wider
+            // than the sum of the individual character widths.
+            let excess = text.width().saturating_sub(available);
+            if excess == 0 || budget == 0 {
+                break text;
+            }
+            budget = budget.saturating_sub(excess);
+        };
         let line = format!("{short}{time}");
         return text_util::elide_end(&line, "", w.saturating_sub(1))
             .0
@@ -351,8 +383,6 @@ pub(crate) fn draw_progress(progress: f32, buffer: &mut String, width: usize) {
 
 #[cfg(test)]
 mod tests {
-    use unicode_width::UnicodeWidthStr as _;
-
     use super::*;
 
     #[test]
@@ -395,6 +425,43 @@ mod tests {
     }
 
     #[test]
+    fn progress_counter_discovery_preserves_log_deadline() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let observer = state.clone();
+        let progress = Progress::new(move |event| observer.lock().unwrap().update(event));
+        let task = progress.stage("Reading Git references");
+        let mut state = state.lock().unwrap();
+        let then = state.active[0].started + INITIAL_DELAY;
+        assert!(state.render(then, None).is_some());
+        task.set_counter("items", None);
+        task.set(1);
+        assert_eq!(state.active[0].counter(), ("items", None));
+        task.set_counter("items", Some(2));
+        assert!(state.render(then + Duration::from_secs(2), None).is_none());
+        let line = state.render(then + LOG_INTERVAL, None).unwrap();
+        assert_eq!(
+            line,
+            "[progress] Reading Git references  50% 1/2 items, elapsed 10s"
+        );
+    }
+
+    #[test]
+    fn progress_terminal_suspension_is_nested_and_leaves_logs_enabled() {
+        for terminal in [false, true] {
+            let manager = Manager::start(terminal);
+            let display = manager.display.as_ref().unwrap();
+            let first = manager.reporter.suspend_terminal();
+            let second = manager.reporter.suspend_terminal();
+            let suspended = || display.state.lock().unwrap().suspended;
+            assert_eq!(suspended(), if terminal { 2 } else { 0 });
+            drop(first);
+            assert_eq!(suspended(), usize::from(terminal));
+            drop(second);
+            assert_eq!(suspended(), 0);
+        }
+    }
+
+    #[test]
     fn progress_terminal_width_throttle_and_totals() {
         let mut state = State::default();
         let phase = Arc::new(Mutex::new(None));
@@ -404,6 +471,17 @@ mod tests {
                 *saved.lock().unwrap() = Some(phase);
             }
         });
+        let small = observer.start("Downloading", "objects", Some(100));
+        small.set(29);
+        let frame = phase.lock().unwrap().take().unwrap();
+        assert!(format_progress(&frame, Duration::ZERO, None).contains("29% 29/100 objects"));
+        drop(small);
+        let files = observer.start("Snapshotting", "files", None);
+        files.advance_with_detail(&"#\u{fe0f}".repeat(7));
+        let frame = phase.lock().unwrap().take().unwrap();
+        let narrow = format_progress(&frame, Duration::ZERO, Some(32));
+        assert!(narrow.width() < 32 && narrow.ends_with(" 0s"), "{narrow}");
+        drop(files);
         let task = observer.start("Sending bundle", "bytes", Some(4096));
         task.advance(2048);
         let phase = phase.lock().unwrap().take().unwrap();

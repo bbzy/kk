@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -27,6 +28,7 @@ use std::process::ExitStatus;
 use std::process::Output;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -136,6 +138,35 @@ impl RunWorkspace {
     }
 }
 
+/// Inherited descriptors and merged stdout bypass the Rust stderr lock.
+/// After suspending, wait for a log line already selected by the worker.
+fn drain_progress(guard: crate::progress::Suspension) -> crate::progress::Suspension {
+    drop(io::stderr().lock());
+    guard
+}
+
+/// stdout can share stderr even when both are redirected with 2>&1.
+fn shared_output_streams() -> io::Result<bool> {
+    use jj_lib::file_util::FileIdentity;
+    #[cfg(unix)]
+    let (out, err) = {
+        use std::os::fd::AsFd as _;
+        (
+            io::stdout().as_fd().try_clone_to_owned()?,
+            io::stderr().as_fd().try_clone_to_owned()?,
+        )
+    };
+    #[cfg(windows)]
+    let (out, err) = {
+        use std::os::windows::io::AsHandle as _;
+        (
+            io::stdout().as_handle().try_clone_to_owned()?,
+            io::stderr().as_handle().try_clone_to_owned()?,
+        )
+    };
+    Ok(FileIdentity::from_file(out.into())? == FileIdentity::from_file(err.into())?)
+}
+
 /// A command, its arguments, and the workspace-relative directory it should
 /// run in.
 struct CommandSpec {
@@ -144,6 +175,8 @@ struct CommandSpec {
     /// Working directory for the subprocess, relative to the workspace root.
     /// Empty means run from the workspace root.
     subdir: Option<PathBuf>,
+    /// Claim the output streams immediately before the first inherited spawn.
+    enter_passthrough: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Display for CommandSpec {
@@ -444,7 +477,6 @@ async fn run_inner(
     pool: Arc<WorkspacePool>,
     commits: &[Commit],
     jobs: usize,
-    passthrough: bool,
     ignore_errors: bool,
     keep_changes: bool,
 ) -> Result<(), RunError> {
@@ -463,10 +495,7 @@ async fn run_inner(
             let commit = commit.clone();
             let spec = spec.clone();
             command_futures.spawn_on(
-                async move {
-                    rewrite_commit(base_ignores, pool, commit, spec, passthrough, keep_changes)
-                        .await
-                },
+                async move { rewrite_commit(base_ignores, pool, commit, spec, keep_changes).await },
                 handle,
             );
         }
@@ -505,7 +534,6 @@ async fn rewrite_commit(
     pool: Arc<WorkspacePool>,
     commit: Commit,
     spec: Arc<CommandSpec>,
-    passthrough: bool,
     keep_changes: bool,
 ) -> Result<RunJob, RunError> {
     let mut workspace = pool.acquire(&commit, base_ignores.clone()).await?;
@@ -560,7 +588,8 @@ async fn rewrite_commit(
         .env("KK_COMMIT_ID", commit.id().hex())
         .stdin(Stdio::null())
         .kill_on_drop(true);
-    let output = if passthrough {
+    let output = if let Some(enter) = &spec.enter_passthrough {
+        enter();
         // Connect stdout/stderr directly to the terminal so TTY-aware
         // programs work as expected. Capture is not possible; we wait
         // for the process to exit and return empty stdout/stderr.
@@ -888,6 +917,15 @@ pub async fn cmd_run(
         program: args.command.clone(),
         args: args.args.clone(),
         subdir,
+        enter_passthrough: args.passthrough.then(|| {
+            let suspend = ui.progress_suspender();
+            // Inherited streams can end with an unterminated line, even when
+            // rewriting descendants after the last subprocess has exited.
+            let guard = OnceLock::new();
+            Box::new(move || {
+                guard.get_or_init(|| drain_progress(suspend()));
+            }) as Box<dyn Fn() + Send + Sync>
+        }),
     });
     let mut rewritten_commits = HashMap::new();
 
@@ -896,7 +934,12 @@ pub async fn cmd_run(
     // Drive the producer (run_inner) and consumer (receive loop) concurrently
     // so that each subprocess's output is emitted as soon as it finishes rather
     // than after all subprocesses complete.
-    let passthrough = args.passthrough.then(|| ui.suspend_progress());
+    // A child can leave a partial line for the next child to complete.
+    let mut partial_line = None;
+    let shared = !args.passthrough
+        && ui.progress().is_enabled()
+        && ((io::stdout().is_terminal() && ui.use_progress_indicator())
+            || shared_output_streams().unwrap_or(false));
     let progress = ui.progress().start(
         "Running commands",
         "commits",
@@ -912,7 +955,6 @@ pub async fn cmd_run(
                 pool.clone(),
                 &resolved_commits,
                 jobs.get(),
-                args.passthrough,
                 args.ignore_errors,
                 args.keep_changes,
             )
@@ -929,6 +971,7 @@ pub async fn cmd_run(
                         res.old_id.hex(),
                         spec.subdir.as_deref().unwrap_or(Path::new("")).display()
                     )?;
+                    partial_line = None;
                 } else {
                     if let Some(status) = res.status {
                         // Emit the subprocess's captured streams. Acquiring
@@ -936,12 +979,24 @@ pub async fn cmd_run(
                         // write keeps each commit's output from interleaving with
                         // another's.
                         if !res.stdout.is_empty() {
+                            if shared {
+                                partial_line
+                                    .get_or_insert_with(|| drain_progress(ui.suspend_progress()));
+                            }
                             let mut out = ui.stdout();
                             out.write_all(&res.stdout)?;
+                            out.flush()?;
+                            if shared && res.stdout.ends_with(b"\n") && res.stderr.is_empty() {
+                                partial_line = None;
+                            }
                         }
                         if !res.stderr.is_empty() {
+                            partial_line.get_or_insert_with(|| ui.suspend_progress());
                             let mut err = ui.stderr();
                             err.write_all(&res.stderr)?;
+                            if res.stderr.ends_with(b"\n") {
+                                partial_line = None;
+                            }
                         }
                         if !status.success() && !args.ignore_errors {
                             let commit = store.get_commit_async(&res.old_id).await?;
@@ -956,6 +1011,7 @@ pub async fn cmd_run(
                             }
 
                             print_command_warning(ui, &error)?;
+                            partial_line = None;
                             command_error_count += 1;
                         }
                     }
@@ -971,15 +1027,14 @@ pub async fn cmd_run(
     )?;
 
     drop(progress);
-    drop(passthrough);
+    let failure = (command_error_count > 0)
+        .then(|| RunError::MultipleCommandsFailure(spec.to_string(), command_error_count));
     // The operation was a no-op, bail.
     if args.ignore_changes || rewritten_commits.is_empty() {
         tx.finish(ui, "run: nothing changed").await?;
 
-        if command_error_count > 0 {
-            return Err(
-                RunError::MultipleCommandsFailure(spec.to_string(), command_error_count).into(),
-            );
+        if let Some(error) = failure {
+            return Err(error.into());
         }
         return Ok(());
     }
@@ -1033,6 +1088,10 @@ pub async fn cmd_run(
         )
         .await?;
     writeln!(ui.status(), "Rewrote {count} commits.")?;
+    // The status newline ends even an inherited partial line. Restore
+    // progress before checkout, which may block on the working-copy lock.
+    drop(partial_line);
+    drop(spec);
     if num_rebased > 0 {
         if restore_descendants {
             writeln!(
@@ -1046,10 +1105,8 @@ pub async fn cmd_run(
     tx.finish(ui, format!("run: rewrite {count} commits"))
         .await?;
 
-    if command_error_count > 0 {
-        return Err(
-            RunError::MultipleCommandsFailure(spec.to_string(), command_error_count).into(),
-        );
+    if let Some(error) = failure {
+        return Err(error.into());
     }
     Ok(())
 }

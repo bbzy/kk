@@ -62,6 +62,8 @@ pub enum ProgressEvent {
     },
     /// A Git lock or operation is busy.
     Waiting(String),
+    /// The previous wait finished and the enclosing phase continues.
+    Resumed,
     /// Concurrent changes require another attempt.
     Retry(&'static str),
 }
@@ -90,6 +92,7 @@ fn git_os(
     input: &[u8],
     progress: &mut Progress<'_>,
 ) -> Result<Vec<u8>, String> {
+    let mut waiting = false;
     loop {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -124,16 +127,23 @@ fn git_os(
             .map_err(|err| err.to_string())?;
         let output = child.wait_with_output().map_err(|err| err.to_string())?;
         if output.status.success() {
+            if waiting {
+                progress(ProgressEvent::Resumed)?;
+            }
             return Ok(output.stdout);
         }
         let message = String::from_utf8_lossy(&output.stderr).into_owned();
         if message.contains(".lock") && message.contains("File exists") {
+            waiting = true;
             progress(ProgressEvent::Waiting(format!(
                 "Git operation in {}",
                 path.display()
             )))?;
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
+        }
+        if waiting {
+            progress(ProgressEvent::Resumed)?;
         }
         return Err(message);
     }
@@ -239,6 +249,7 @@ pub fn references(
 
 /// Refuses unresolved index entries without touching the index or worktree.
 pub fn check_index(path: &Path, progress: &mut Progress<'_>) -> Result<(), String> {
+    progress(ProgressEvent::Stage("Checking Git index"))?;
     if !git(path, &["ls-files", "--unmerged"], b"", progress)?.is_empty() {
         return Err("Git index contains unresolved conflicts".to_owned());
     }
@@ -415,13 +426,20 @@ impl GitLock {
     /// Waits for an existing Git operation, then reserves the protected file.
     pub fn acquire(path: std::path::PathBuf, progress: &mut Progress<'_>) -> Result<Self, String> {
         let started = std::time::Instant::now();
+        let mut waiting = false;
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => return Ok(Self { path }),
+                Ok(_) => {
+                    let lock = Self { path };
+                    if waiting {
+                        progress(ProgressEvent::Resumed)?;
+                    }
+                    return Ok(lock);
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     if started.elapsed() >= std::time::Duration::from_secs(10) {
                         return Err(format!(
@@ -429,6 +447,7 @@ impl GitLock {
                             path.display()
                         ));
                     }
+                    waiting = true;
                     progress(ProgressEvent::Waiting(path.display().to_string()))?;
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -515,6 +534,7 @@ pub fn publish_references(
         gix::ObjectId::from_hex(id.as_bytes()).map_err(|err| err.to_string())?;
     }
     loop {
+        progress(ProgressEvent::Stage("Reading current Git reference IDs"))?;
         wait_for_references(path, progress)?;
         let raw = git(
             path,
@@ -548,6 +568,7 @@ pub fn publish_references(
             },
             progress,
         )?;
+        progress(ProgressEvent::Stage("Preparing Git reference transaction"))?;
         let format = git(path, &["rev-parse", "--show-object-format"], b"", progress)?;
         let zero = "0".repeat(if format.starts_with(b"sha256") {
             64
@@ -567,8 +588,8 @@ pub fn publish_references(
             }
         }
         batch.push_str("prepare\ncommit\n");
-        progress(ProgressEvent::Stage("Publishing Git references"))?;
         check_index(path, progress)?;
+        progress(ProgressEvent::Stage("Publishing Git references"))?;
         match git(path, &["update-ref", "--stdin"], batch.as_bytes(), progress) {
             Ok(_) => {
                 progress(changes)?;
@@ -590,6 +611,7 @@ pub fn publish_references(
 }
 
 fn wait_for_references(path: &Path, progress: &mut Progress<'_>) -> Result<(), String> {
+    let mut waiting = false;
     loop {
         let mut locked = ["packed-refs.lock", "shallow.lock", "HEAD.lock"]
             .iter()
@@ -615,8 +637,12 @@ fn wait_for_references(path: &Path, progress: &mut Progress<'_>) -> Result<(), S
             }
         }
         if !locked {
+            if waiting {
+                progress(ProgressEvent::Resumed)?;
+            }
             return Ok(());
         }
+        waiting = true;
         progress(ProgressEvent::Waiting(format!(
             "Git reference locks in {}",
             path.display()

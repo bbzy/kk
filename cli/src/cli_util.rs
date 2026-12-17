@@ -733,16 +733,11 @@ impl CommandHelper {
                 Err(std::fs::TryLockError::WouldBlock)
                     if self.data.matches.subcommand_name() == Some("sync-from-git") =>
                 {
-                    let _wait = self
+                    let wait = self
                         .settings()
                         .progress()
                         .stage("Waiting for repository maintenance lock");
-                    if self.settings().progress().is_enabled() {
-                        eprintln!(
-                            "Waiting for repository maintenance lock: {}",
-                            path.display()
-                        );
-                    }
+                    wait.detail(&path.join("maintenance.lock").to_string_lossy());
                     lock.lock().map_err(std::fs::TryLockError::Error)
                 }
                 result => result,
@@ -5768,9 +5763,10 @@ impl<'a> CliRunner<'a> {
 
         // Only the initiator owns the display. A sync endpoint speaks the
         // framed protocol, and the TUI manages its own terminal.
-        let endpoint = matches
-            .subcommand_matches("bundle")
-            .is_some_and(|args| args.subcommand_name() == Some("sync-receive"));
+        let endpoint = matches!(
+            matches.subcommand(),
+            Some(("bundle", args)) if args.subcommand_name() == Some("sync-receive")
+        );
         if tui_options.is_none() && !endpoint {
             ui.start_progress();
         }

@@ -47,17 +47,11 @@ pub async fn cmd_debug_index_changed_paths(
         )));
     };
     let index = {
-        let mut indexing = None;
+        let indexing = ui.progress().stage("Indexing changed paths");
         default_index_store
             .build_changed_path_index_at_operation(repo.op_id(), repo.store(), args.limit, |p| {
-                let task = indexing.get_or_insert_with(|| {
-                    ui.progress().start(
-                        "Indexing changed paths",
-                        "commits",
-                        Some(u64::from(p.total)),
-                    )
-                });
-                task.set(u64::from(p.current));
+                indexing.set_counter("commits", Some(u64::from(p.total)));
+                indexing.set(u64::from(p.current));
             })
             .await
             .map_err(|err| match err {

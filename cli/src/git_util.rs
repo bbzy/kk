@@ -123,6 +123,7 @@ pub struct GitSubprocessUi<'a> {
     progress: Progress,
     // Sequence to erase line towards end.
     erase_end: &'static [u8],
+    last_cr: bool,
 }
 
 impl<'a> GitSubprocessUi<'a> {
@@ -133,16 +134,28 @@ impl<'a> GitSubprocessUi<'a> {
             ui,
             progress_output,
             progress: Progress::new(Instant::now()),
+            last_cr: false,
             erase_end: if is_terminal { b"\x1B[K" } else { b"        " },
         }
     }
 
     fn write_sideband(
-        &self,
+        &mut self,
         prefix: &[u8],
         message: &[u8],
         term: Option<GitSidebandLineTerminator>,
     ) -> io::Result<()> {
+        let previous_cr = std::mem::replace(
+            &mut self.last_cr,
+            term == Some(GitSidebandLineTerminator::Cr),
+        );
+        if previous_cr && message.is_empty() && term == Some(GitSidebandLineTerminator::Lf) {
+            // CR was already rendered as a newline in plain logs.
+            if self.progress_output.is_some() {
+                self.ui.status().write_all(b"\n")?;
+            }
+            return Ok(());
+        }
         let mut scratch =
             Vec::with_capacity(prefix.len() + message.len() + self.erase_end.len() + 1);
         scratch.extend_from_slice(prefix);
@@ -161,7 +174,13 @@ impl<'a> GitSubprocessUi<'a> {
         } else {
             b'\n'
         });
-        self.ui.status().write_all(&scratch)
+        // Git LFS prints the actual object ID and failure here before the
+        // generic error returned through Git's failure channel.
+        if message.starts_with(b"error transferring ") || message.starts_with(b"warning: ") {
+            self.ui.stderr().write_all(&scratch)
+        } else {
+            self.ui.status().write_all(&scratch)
+        }
     }
 }
 
@@ -187,9 +206,6 @@ impl GitSubprocessCallback for GitSubprocessUi<'_> {
         message: &[u8],
         term: Option<GitSidebandLineTerminator>,
     ) -> io::Result<()> {
-        if message.starts_with(b"Fetching reference ") && !self.needs_progress() {
-            return Ok(());
-        }
         self.write_sideband(b"git: ", message, term)
     }
 

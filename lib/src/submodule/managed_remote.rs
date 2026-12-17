@@ -90,6 +90,7 @@ impl ManagedModuleRemote {
             }
         }
         let fetched = self.stage_native_refs().await?;
+        let _prompt = self.store.progress().suspend_terminal();
         let branch = context
             .spawn_remote_show(RemoteName::new("origin"))
             .map_err(error)?;

@@ -2822,20 +2822,13 @@ fn test_legacy_discarded_layout_upgrade_is_atomic_and_readonly_safe() {
 }
 
 fn paused_fetch(env: &TestEnvironment, args: &[&str]) -> std::process::Child {
-    use std::process::Command;
     use std::process::Stdio;
     use std::time::Duration;
     use std::time::Instant;
 
     let wrapper = crate::common::test_binary!("fake-git");
-    let environment = env.new_jj_cmd();
-    let mut command = Command::new(environment.get_program());
-    command.env_clear().current_dir(env.work_dir("repo").root());
-    for (name, value) in environment.get_envs() {
-        if let Some(value) = value {
-            command.env(name, value);
-        }
-    }
+    let mut command = env.new_jj_process();
+    command.current_dir(env.work_dir("repo").root());
 
     #[cfg(unix)]
     {
@@ -2871,7 +2864,8 @@ fn paused_fetch(env: &TestEnvironment, args: &[&str]) -> std::process::Child {
 #[test_case(true)]
 #[test_case(false)]
 fn fetch_progress_before_publication(snapshot: bool) {
-    let env = TestEnvironment::default();
+    let mut env = TestEnvironment::default();
+    env.add_env_var("COLUMNS", "20");
     let fixture = setup_format(&env, true);
     let work = env.work_dir("repo");
     git::add_commit(
@@ -2887,23 +2881,18 @@ fn fetch_progress_before_publication(snapshot: bool) {
         args.push("--snapshot");
     }
     fs::write(env.env_root().join("meter"), []).unwrap();
-    let child = paused_fetch(&env, &args);
-    std::thread::sleep(std::time::Duration::from_millis(750));
-    assert!(
-        git::open(work.git_dir())
-            .try_find_reference("refs/remotes/origin/topic")
-            .unwrap()
-            .is_none()
-    );
+    let mut live = crate::common::LiveCommand::new(paused_fetch(&env, &args));
+    let reported = live.wait_for("50% 2/4 objects 2 KiB | 1 KiB/s");
+    let reference = git::open(work.git_dir())
+        .try_find_reference("refs/remotes/origin/topic")
+        .map(|reference| reference.is_some());
     fs::write(env.env_root().join("resume"), []).unwrap();
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("50% 2/4 objects 2 KiB | 1 KiB/s"),
-        "{stderr}"
-    );
+    let stderr = live.finish();
+    assert!(reported, "{stderr}");
+    assert!(!reference.unwrap());
     assert!(!stderr.contains(['\r', '\x1b']));
+    assert!(!stderr.contains("git: Receiving objects:"), "{stderr}");
+    assert!(!stderr.contains("remote: Counting objects:"), "{stderr}");
 }
 
 #[test_case("ordinary")]

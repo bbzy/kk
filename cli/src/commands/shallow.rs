@@ -149,7 +149,7 @@ async fn shallow_at_impl(
             "Shallow requires the current operation and all working-copy baselines",
         ));
     }
-    let _progress = ui.progress().stage("Analyzing shallow history");
+    let analyzing = ui.progress().stage("Analyzing shallow history");
     // Loading acquires the same repository lock held by other CLI commands.
     // Do not snapshot: maintenance never changes workspace files or revisions.
     let (settings, _) = command.settings_for_new_workspace(ui, root)?;
@@ -262,6 +262,7 @@ async fn shallow_at_impl(
             .collect();
         let plan = ShallowPlan::calculate(&history, &immutable, &covered, &pinned, cutoff);
         if plan.to_prune.is_empty() {
+            drop(analyzing);
             writeln!(ui.status(), "No history can be removed.")?;
             return Ok(());
         }
@@ -279,6 +280,7 @@ async fn shallow_at_impl(
             }
         }
         if args.dry_run {
+            drop(analyzing);
             writeln!(
                 ui.status(),
                 "Would remove {} commits; retain {} commits and {} shallow boundaries.",
@@ -384,7 +386,8 @@ async fn shallow_at_impl(
         }
         locked_workspaces.push(locked);
     }
-    let _progress = ui.progress().stage("Applying shallow history");
+    drop(analyzing);
+    let applying = ui.progress().stage("Applying shallow history");
     jj_lib::patch::verify_saved(backend, &journal.patch_commits)?;
     let mut state = backend.history_state()?.clone();
 
@@ -434,6 +437,7 @@ async fn shallow_at_impl(
     git::get_git_backend(fresh.store())?.gc_after_shallow(fresh.index(), &journal.to_prune).await?;
     let bytes_after = shallow::storage_bytes(&git_path.join("objects"))?;
     fs::remove_file(repo_path.join("shallow-journal"))?;
+    drop(applying);
     writeln!(
         ui.status(),
         "Removed {} commits; retained {} commits and {} shallow boundaries.",

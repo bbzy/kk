@@ -1165,6 +1165,7 @@ async fn apply_inner(
             progress.advance(1);
         }
     }
+    drop(progress);
     if restore && let Some(graph) = backend.history_graph()? {
         let selected: BTreeSet<_> = mapped.keys().cloned().collect();
         if graph

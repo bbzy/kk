@@ -360,6 +360,8 @@ impl DefaultIndexStore {
         } else {
             unindexed_ops
         };
+        drop(scan);
+        let finding = store.progress().stage("Finding commits to index");
         tracing::info!(
             ops_count = ops_to_visit.len(),
             "collecting head commits to index"
@@ -421,6 +423,7 @@ impl DefaultIndexStore {
             |_| panic!("graph has cycle"),
         )
         .await?;
+        drop(finding);
         let progress =
             store
                 .progress()

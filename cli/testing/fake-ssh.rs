@@ -38,6 +38,19 @@ fn disconnect(
 fn main() -> std::io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(args, ["-T", "--", "test-host", "kk bundle sync-receive"]);
+    if std::env::var_os("KK_TEST_SSH_FAILURE").is_some() {
+        eprintln!("Connecting to peer");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        eprintln!("Final SSH diagnostic");
+        std::process::exit(255);
+    }
+    if std::env::var_os("KK_TEST_SSH_PROMPT").is_some() {
+        eprint!("SSH passphrase: ");
+        std::thread::sleep(std::time::Duration::from_millis(850));
+        if std::env::var_os("KK_TEST_SSH_TTY_ANSWER").is_none() {
+            eprintln!("answered");
+        }
+    }
     if std::env::var_os("KK_TEST_SYNC_OLD_PROTOCOL").is_some() {
         let hello = br#"{"type":"hello","version":1}"#;
         std::io::stdout().write_all(&(hello.len() as u64).to_le_bytes())?;
@@ -120,7 +133,16 @@ fn main() -> std::io::Result<()> {
             let truncate = std::env::var_os("KK_TEST_SYNC_TRUNCATE").is_some();
             let length = if truncate { bytes / 2 } else { bytes };
             if length > 0 && std::env::var_os("KK_TEST_SYNC_PAUSE").is_some() {
+                if std::env::var_os("KK_TEST_SSH_LATE_WARNING").is_some() {
+                    eprint!("late SSH notice");
+                }
                 std::thread::sleep(std::time::Duration::from_millis(750));
+                if std::env::var_os("KK_TEST_SSH_PROMPT").is_some()
+                    && std::env::var_os("KK_TEST_SSH_TTY_ANSWER").is_none()
+                {
+                    eprintln!("remote notice");
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
             }
             let mut remaining = length;
             let mut buffer = [0; 65536];
@@ -143,5 +165,8 @@ fn main() -> std::io::Result<()> {
     }
     let status = child.wait()?;
     writer.join().unwrap()?;
+    if std::env::var_os("KK_TEST_SSH_PROMPT").is_some() {
+        eprint!("last SSH notice");
+    }
     std::process::exit(status.code().unwrap_or(1));
 }

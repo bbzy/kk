@@ -115,7 +115,7 @@ impl SharedQuery {
             }
             .into()
         });
-        let _progress = parent
+        let query_progress = parent
             .settings()
             .progress()
             .stage("Querying Watchman for submodules");
@@ -129,6 +129,7 @@ impl SharedQuery {
                 return None;
             }
         };
+        drop(query_progress);
         let WatchmanClock {
             watchman_clock: Some(ClockValue::StringClock(clock)),
         } = result.0.clone().into()
@@ -1017,7 +1018,7 @@ pub(super) async fn observe_all(
             }
         }
         let (indices, requests): (Vec<_>, Vec<_>) = independent.into_iter().unzip();
-        let _progress = parent
+        let query_progress = parent
             .settings()
             .progress()
             .stage("Querying Watchman for submodules");
@@ -1027,6 +1028,7 @@ pub(super) async fn observe_all(
         {
             prepared[index].query = Some(result);
         }
+        drop(query_progress);
         for child in prepared {
             observations.push(child.finish(parent, ui, cache.as_ref()).await?);
         }
@@ -1065,7 +1067,7 @@ pub(super) async fn snapshot_before_checkout(
         && files == record.files
         && let Some(metadata) = metadata_fingerprint(workspace).await
     {
-        let _progress = parent
+        let query_progress = parent
             .settings()
             .progress()
             .stage("Querying Watchman for submodules");
@@ -1075,6 +1077,7 @@ pub(super) async fn snapshot_before_checkout(
             Some(record.previous_clock().into()),
         )
         .await;
+        drop(query_progress);
         if let Ok(result) = query
             && file_fingerprint(workspace, parent.command_helper(), None, &configuration).as_ref()
                 == Some(&files)

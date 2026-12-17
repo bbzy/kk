@@ -597,7 +597,7 @@ async fn fetch_partial(
         ));
     }
     let helper = command.workspace_helper_no_snapshot(ui).await?;
-    let _stage = ui.progress().stage("Staging snapshots");
+    let staging = ui.progress().stage("Staging snapshots");
     snapshot::stage_fetch(helper.repo(), download, request)
         .await
         .map_err(user_error)?;
@@ -605,6 +605,7 @@ async fn fetch_partial(
     drop(helper);
     let workspace = command.load_workspace_for_fetch_recovery()?;
     let repo = workspace.repo_loader().load_at_head(None).await?;
+    drop(staging);
     let _publish = ui.progress().stage("Publishing snapshots");
     let result = snapshot::publish(repository, &repo)
         .await

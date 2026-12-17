@@ -168,6 +168,60 @@ fn line_range(first: usize, last: usize) -> LineRange {
 }
 
 #[test]
+fn test_fix_reports_selection_before_loading_parents() -> TestResult {
+    use jj_core::backend::BackendError;
+    use jj_core::object_id::ObjectId as _;
+    use jj_core::progress::Event;
+    use jj_core::progress::Progress;
+    use testutils::test_backend::TestBackend;
+
+    let test_repo = TestRepo::init();
+    let mut tx = test_repo.repo.start_transaction();
+    let parent = testutils::write_random_commit(tx.repo_mut());
+    let child = testutils::write_random_commit_with_parents(tx.repo_mut(), &[&parent]);
+    let repo = tx.commit("test").block_on()?;
+    // Force the external parent lookup to fail in a fresh store.
+    let backend: &TestBackend = repo.store().backend_impl().unwrap();
+    backend.remove_commit_unchecked(parent.id());
+
+    let (send, events) = std::sync::mpsc::channel();
+    let progress = Progress::new(move |event| {
+        let (started, phase) = match event {
+            Event::Start(phase) => (true, phase),
+            Event::Finish(phase) => (false, phase),
+            _ => return,
+        };
+        if phase.name == "Selecting files to fix" {
+            send.send((started, phase.counter().1, phase.position()))
+                .unwrap();
+        }
+    });
+    let settings = testutils::user_settings().with_progress(progress);
+    let repo = test_repo
+        .env
+        .load_repo_at_head(&settings, test_repo.repo_path());
+    let mut tx = repo.start_transaction();
+    let error = fix_files(
+        vec![child.id().clone()],
+        &EverythingMatcher,
+        false,
+        tx.repo_mut(),
+        &mut TestFileFixer::new(),
+    )
+    .block_on()
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        FixError::Backend(BackendError::ObjectNotFound { hash, .. }) if hash == parent.id().hex()
+    ));
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        [(true, None, 0), (false, Some(1), 0)]
+    );
+    Ok(())
+}
+
+#[test]
 fn test_fix_added_and_modified_files() -> TestResult {
     let test_repo = TestRepo::init();
     let repo = &test_repo.repo;

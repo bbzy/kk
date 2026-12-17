@@ -384,6 +384,7 @@ pub(crate) async fn cmd_rebase(
     };
     let mut workspace_command = command.workspace_helper(ui).await?;
 
+    let planning = ui.progress().stage("Planning rebase");
     let loc = if !args.revisions.is_empty() {
         plan_rebase_revisions(ui, &workspace_command, &args.revisions, &args.destination).await?
     } else if !args.source.is_empty() {
@@ -397,12 +398,12 @@ pub(crate) async fn cmd_rebase(
         MoveCommitsTarget::Roots(ids) => ids,
     };
     if target_ids.is_empty() {
+        drop(planning);
         writeln!(ui.status(), "No revisions to rebase.")?;
         return Ok(());
     }
 
     let mut tx = workspace_command.start_transaction();
-    let planning = ui.progress().stage("Planning rebase");
     let mut computed_move = compute_move_commits(tx.repo(), &loc).await?;
     let mut abandoned_report = None;
     if !args.keep_divergent {
@@ -413,6 +414,7 @@ pub(crate) async fn cmd_rebase(
             && let Some(formatter) = ui.status_formatter()
         {
             let mut report = FormatRecorder::new(formatter.maybe_color());
+            drop(formatter);
             writeln!(
                 report,
                 "Abandoned {} divergent commits that were already present in the destination:",

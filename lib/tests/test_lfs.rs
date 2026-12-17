@@ -1581,6 +1581,44 @@ fn test_lfs_pending_state_bootstrap_and_recovery() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn test_lfs_checkout_reports_completed_pointer_checks() -> TestResult {
+    use jj_lib::progress::Event;
+    use jj_lib::progress::Progress;
+
+    let (send, events) = std::sync::mpsc::channel();
+    let progress = Progress::new(move |event| {
+        if let Event::Finish(phase) = event
+            && matches!(
+                phase.name.as_ref(),
+                "Checking LFS pointers" | "Finding LFS pointers" | "Materializing LFS files"
+            )
+        {
+            send.send((phase.name.clone(), phase.position(), phase.counter().1))
+                .unwrap();
+        }
+    });
+    let settings = testutils::user_settings().with_progress(progress);
+    let mut workspace =
+        TestWorkspace::init_with_backend_and_settings(TestRepoBackend::Git, &settings);
+    let root = workspace.workspace.workspace_root().to_owned();
+    fs::write(root.join(".gitattributes"), "*.bin filter=lfs -text\n")?;
+    fs::write(root.join("file.bin"), "cached content")?;
+    let tree = workspace.snapshot()?;
+    fs::write(root.join("file.bin"), read_blob(&tree, "file.bin"))?;
+    checkout_lfs(&mut workspace)?;
+    assert_eq!(fs::read(root.join("file.bin"))?, b"cached content");
+    let finished = events.try_iter().collect::<Vec<_>>();
+    assert_eq!(finished.len(), 3, "{finished:?}");
+    assert_eq!(finished[0].0, "Checking LFS pointers");
+    assert!(finished[0].1 > 0);
+    assert_eq!(Some(finished[0].1), finished[0].2);
+    assert_eq!(finished[1].0, "Finding LFS pointers");
+    assert_eq!(finished[2].0, "Materializing LFS files");
+    assert_eq!((finished[2].1, finished[2].2), (1, Some(1)));
+    Ok(())
+}
+
 fn checkout_lfs(workspace: &mut TestWorkspace) -> TestResult {
     let mut locked = workspace
         .workspace

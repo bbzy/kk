@@ -239,6 +239,7 @@ pub(crate) async fn shallow_submodules(
         ));
     }
 
+    let maintenance = ui.progress().stage("Processing submodule history");
     let workspace = command.load_workspace()?;
     if workspace
         .repo_loader()
@@ -263,6 +264,7 @@ pub(crate) async fn shallow_submodules(
             args.dry_run,
         )
         .await?;
+        drop(maintenance);
         writeln!(
             ui.status(),
             "{} {commits} commits in {modules} managed submodules.",
@@ -319,6 +321,7 @@ pub(crate) async fn shallow_submodules(
 
             let repository = submodule::repository_path(owner.workspace_root(), &module.path)?;
             if locked_repositories.insert(repository) {
+                let _waiting = ui.progress().stage("Waiting for submodule lifecycle lock");
                 lifecycle_locks.push(submodule::lock_binding(
                     owner.workspace_root(),
                     &module.path,
@@ -380,6 +383,7 @@ pub(crate) async fn shallow_submodules(
             )));
         }
     }
+    drop(maintenance);
     for target in targets.values() {
         writeln!(ui.status(), "Submodule {}:", target.label)?;
         super::shallow::shallow_at(ui, command, args, &target.root, &target.pins, cutoff).await?;

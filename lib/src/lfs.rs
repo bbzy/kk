@@ -349,7 +349,10 @@ pub async fn transfer(
         .stdout(Stdio::piped());
     if callback.needs_progress() {
         command.env("GIT_LFS_FORCE_PROGRESS", "1");
+    } else {
+        command.env_remove("GIT_LFS_FORCE_PROGRESS");
     }
+    let meter = crate::git_subprocess::Meter::before_spawn(callback.transfer_progress());
     let mut child = context.spawn_cmd(command).map_err(io::Error::other)?;
     if let Transfer::Push(_, reference, before) = operation {
         let before = before
@@ -367,7 +370,8 @@ pub async fn transfer(
             return Err(err);
         }
     }
-    let output = wait_with_lfs_progress(child, callback).map_err(io::Error::other)?;
+    let output =
+        wait_with_lfs_progress(child, callback, &target, meter).map_err(io::Error::other)?;
     if !output.status.success() {
         let diagnostic = if output.stderr.is_empty() {
             &output.stdout

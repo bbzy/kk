@@ -1185,11 +1185,11 @@ async fn recover(repo: &Path) -> Result<()> {
 /// recovered before inspection; incompatible or unreachable workspaces fail
 /// preflight without changing the repository.
 pub async fn migrate(settings: &UserSettings, selected: &Path) -> Result<MigrationSummary> {
-    let inspect = settings
+    let preparation = settings
         .progress()
-        .stage("Inspecting repository for migration");
+        .stage("Preparing repository for migration");
     let imported = plain_git::prepare(settings, selected).await?;
-    drop(inspect);
+    drop(preparation);
     let mut result = migrate_with_hook(settings, selected, |_| Ok(())).await?;
     if let Some(imported) = imported {
         imported.finish()?;

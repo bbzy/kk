@@ -75,10 +75,11 @@ pub async fn cmd_migrate(
         .repository
         .as_ref()
         .map_or_else(|| command.cwd().to_owned(), |path| command.cwd().join(path));
-    let _progress = ui.progress().stage("Migrating repository");
+    let progress = ui.progress().stage("Migrating repository");
     let result = jj_lib::migration::migrate(command.settings(), &selected)
         .await
         .map_err(user_error)?;
+    drop(progress);
     if result.changed {
         writeln!(
             ui.status(),

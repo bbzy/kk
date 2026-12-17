@@ -243,7 +243,7 @@ impl LocalWorkingCopy {
                     options,
                 )
         });
-        let _progress = self.store.progress().stage("Querying Watchman");
+        let query = self.store.progress().stage("Querying Watchman");
         let result = query_watchman(
             &self.working_copy_path,
             &self.state_path,
@@ -253,6 +253,7 @@ impl LocalWorkingCopy {
             config,
         )
         .await;
+        drop(query);
         let mut result = match result {
             Ok(result) => result,
             Err(err) => {

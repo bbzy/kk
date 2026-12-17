@@ -36,8 +36,9 @@ struct Feedback<'a> {
     direction: &'static str,
     branch_kind: &'static str,
     stats: SyncStats,
-    last_phase: Option<(&'static str, Option<usize>)>,
+    last_phase: Option<&'static str>,
     task: jj_lib::progress::Task,
+    waiting: Option<jj_lib::progress::Task>,
 }
 
 impl<'a> Feedback<'a> {
@@ -49,6 +50,7 @@ impl<'a> Feedback<'a> {
             stats: SyncStats::default(),
             last_phase: None,
             task: Default::default(),
+            waiting: None,
         }
     }
 
@@ -60,20 +62,18 @@ impl<'a> Feedback<'a> {
     }
 
     fn count(&mut self, phase: &'static str, done: usize, total: Option<usize>) {
-        if self.last_phase != Some((phase, total)) {
-            self.last_phase = Some((phase, total));
-            self.task = self
-                .ui
-                .progress()
-                .start(phase, "items", total.map(|n| n as u64));
+        if self.last_phase != Some(phase) {
+            self.last_phase = Some(phase);
+            self.task = self.ui.progress().stage(phase);
         }
+        self.task.set_counter("items", total.map(|n| n as u64));
         self.task.set(done as u64);
     }
 
     fn report(&mut self, event: ProgressEvent) -> Result<(), String> {
         match event {
             ProgressEvent::Stage(message) => {
-                self.last_phase = None;
+                self.last_phase = Some(message);
                 self.task = self.ui.progress().stage(message);
                 self.line(format_args!("{message}..."))?;
             }
@@ -104,33 +104,51 @@ impl<'a> Feedback<'a> {
                 if processed == total {
                     self.stats.copied += copied;
                     self.stats.reused += reused;
+                    self.task = Default::default();
+                    self.last_phase = None;
+                    self.line(format_args!(
+                        "Copied {copied} Git objects, reused {reused}."
+                    ))?;
+                } else if self.ui.progress().is_enabled() {
+                    // The enclosing copy stage publishes all three counters
+                    // together so a frame can't mix two different samples.
+                    let percent = (processed as u128) * 100 / (total as u128);
+                    self.task.detail(&format!(
+                        "{percent:3}% {processed}/{total} objects, {copied} copied, {reused} \
+                         reused"
+                    ));
                 }
-                self.count("Copying Git objects", processed, Some(total));
             }
             ProgressEvent::References {
                 created,
                 updated,
                 deleted,
             } => {
+                self.task = Default::default();
+                self.last_phase = None;
                 self.stats.created += created;
                 self.stats.updated += updated;
                 self.stats.deleted += deleted;
-                self.line(format_args!(
+                // Publication is durable even if a later HEAD or stdout write fails.
+                writeln!(
+                    self.ui.status(),
                     "References published: {created} created, {updated} updated, {deleted} \
                      deleted."
-                ))?;
+                )
+                .map_err(|err| err.to_string())?;
             }
             ProgressEvent::Waiting(resource) => {
-                if self.last_phase != Some(("waiting", None)) {
-                    self.last_phase = Some(("waiting", None));
-                    self.task = self.ui.progress().stage(format!("Waiting for {resource}"));
+                if self.waiting.is_none() {
+                    self.waiting =
+                        Some(self.ui.progress().stage(format!("Waiting for {resource}")));
                     self.line(format_args!("Waiting for {resource}..."))?;
                 }
             }
+            ProgressEvent::Resumed => self.waiting = None,
             ProgressEvent::Retry(reason) => {
                 self.stats.retries += 1;
-                if self.last_phase != Some(("retry", None)) {
-                    self.last_phase = Some(("retry", None));
+                if self.last_phase != Some("retry") {
+                    self.last_phase = Some("retry");
                     self.task = self.ui.progress().stage("Retrying synchronization");
                     self.line(format_args!(
                         "Retrying synchronization (attempt {}): {reason}.",
@@ -440,6 +458,7 @@ async fn export_git(
     .map_err(user_error)?;
     git_sync::publish_references(&path, &refs, policy, progress).map_err(user_error)?;
     if initialized {
+        let _setting_head = ui.progress().stage("Setting Git HEAD");
         let head = initial_head.ok_or_else(|| {
             user_error("Git metadata disappeared during synchronization; retry the command")
         })?;
@@ -454,6 +473,7 @@ async fn export_git(
 
     // A gap in the export can disconnect two selected commits that are
     // ancestors in kk. Print roots of reachability in the destination graph.
+    let finding = ui.progress().stage("Finding exported heads");
     let mut heads = ids.clone();
     let boundaries = destination.shallow_commits().map_err(user_error)?;
     for id in &ids {
@@ -466,6 +486,8 @@ async fn export_git(
             heads.remove(&jj_lib::backend::CommitId::from_bytes(parent.as_bytes()));
         }
     }
+    drop(finding);
+    let _writing = ui.progress().stage("Writing exported heads");
     for id in heads {
         writeln!(ui.stdout(), "{}", id.hex())?;
     }

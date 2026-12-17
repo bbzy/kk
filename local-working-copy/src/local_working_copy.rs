@@ -2712,13 +2712,9 @@ impl TreeState {
                     for batch in files.chunks(32) {
                         snapshotter.spawn_ok(scope, move |_| {
                             snapshotter
-                                .visit_tracked_files(batch.iter().map(|(path, state)| {
-                                    if let Some(progress) = snapshotter.progress {
-                                        progress(path);
-                                    }
-
-                                    (*path, state.clone())
-                                }))
+                                .visit_tracked_files(
+                                    batch.iter().map(|(path, state)| (*path, state.clone())),
+                                )
                                 .block_on()
                         });
                     }
@@ -2961,6 +2957,13 @@ impl TreeState {
     }
 
     fn snapshot_changes(&self, options: &SnapshotOptions<'_>) -> Option<SnapshotChanges> {
+        // A clean tree can finish entirely in this probe. Keep its visited
+        // files separate from the paths a subsequent snapshot processes.
+        let scan = self
+            .store
+            .progress()
+            .start("Checking working copy", "files", None);
+        let count = |path: &RepoPath| scan.advance_with_detail(path.as_internal_file_string());
         let changed = AtomicBool::new(false);
         let tracked_attributes = AtomicBool::new(true);
         let (tree_entries_tx, tree_entries_rx) = channel();
@@ -2983,7 +2986,7 @@ impl TreeState {
                 deleted_files_tx,
                 error: OnceLock::new(),
                 cancelled: options.cancelled,
-                progress: None,
+                progress: self.store.progress().is_enabled().then_some(&count),
                 max_new_file_size: options.max_new_file_size,
                 #[cfg(feature = "git")]
                 lfs: None,
@@ -3834,6 +3837,9 @@ impl FileSnapshotter<'_> {
             if !self.matcher.matches(tracked_path) {
                 continue;
             }
+            if let Some(progress) = self.progress {
+                progress(tracked_path);
+            }
             let disk_path = tracked_path.to_fs_path(&self.tree_state.working_copy_path)?;
             let metadata = match disk_path.symlink_metadata() {
                 Ok(metadata) => Some(metadata),
@@ -4640,7 +4646,13 @@ impl TreeState {
             && tree.tree_ids().is_resolved()
             && let Some(groups) = self.sparse_removal_groups(tree, matcher).await?
         {
-            return Ok(self.update_groups(tree, empty, matcher, false, groups)?.0);
+            let updates = self
+                .store
+                .progress()
+                .start("Updating working copy", "files", None);
+            return Ok(self
+                .update_groups(tree, empty, matcher, false, groups, &updates)?
+                .0);
         }
         Ok(self.update(tree, empty, matcher, false).await?.0)
     }
@@ -4653,11 +4665,8 @@ impl TreeState {
         matcher: &dyn Matcher,
         preserve_coverage: bool,
         groups: Vec<Vec<RepoPathBuf>>,
+        updates: &jj_core::progress::Task,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
-        let updates = self
-            .store
-            .progress()
-            .start("Updating working copy", "files", None);
         let state = &*self;
         let stop = AtomicBool::new(false);
         let cancelled = &stop;
@@ -4669,7 +4678,6 @@ impl TreeState {
             };
         let results = std::thread::scope(|scope| {
             let mut workers = Vec::new();
-            let updates = &updates;
             for paths in groups {
                 let worker = std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
@@ -4908,8 +4916,14 @@ impl TreeState {
             && self.store.backend_impl::<jj_git_backend::git_backend::GitBackend>().is_some()
             && let Some((groups, mut directories)) = self.addition_groups(new_tree, matcher).await?
         {
-            let result =
-                self.update_groups(old_tree, new_tree, matcher, preserves_coverage, groups);
+            let result = self.update_groups(
+                old_tree,
+                new_tree,
+                matcher,
+                preserves_coverage,
+                groups,
+                &updates,
+            );
             if result.is_ok() {
                 directories.0.clear();
             }
@@ -4940,6 +4954,10 @@ impl TreeState {
         // ordinary addition path still protects files created by another writer.
         let retry = if !changes.deleted.is_empty() && !restore.is_empty() {
             let selection = FilesMatcher::new(restore);
+            let retry_progress =
+                self.store
+                    .progress()
+                    .start("Retrying blocked paths", "files", None);
             let retry = self
                 .update_files(
                     &self.store.empty_merged_tree(),
@@ -4947,7 +4965,7 @@ impl TreeState {
                     &selection,
                     false,
                     None,
-                    &updates,
+                    &retry_progress,
                 )
                 .await?;
             stats.skipped_files = stats.skipped_files - blocked_count + retry.stats.skipped_files;
@@ -5017,7 +5035,6 @@ impl TreeState {
                                             after: MaterializedTreeValue,
                                             lfs_match: Option<bool>|
                -> Result<(), CheckoutError> {
-            updates.advance(1);
             let apply_eol_conversion = !lfs_match.unwrap_or(false);
             if after.is_absent() {
                 stats.removed_files += 1;
@@ -5432,6 +5449,7 @@ impl TreeState {
             }
 
             process_diff_entry(path, before, after, lfs_match).await?;
+            updates.advance(1);
         }
 
         if !conflicts_to_rematerialize.is_empty() {
@@ -5441,6 +5459,7 @@ impl TreeState {
                     materialize_tree_value(&self.store, &path, conflict.clone(), new_tree.labels())
                         .await?;
                 process_diff_entry(path, conflict, materialized, None).await?;
+                updates.advance(1);
             }
 
             // We need to re-sort the changed file states since we may have inserted a

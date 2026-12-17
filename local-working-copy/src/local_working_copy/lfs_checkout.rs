@@ -310,12 +310,12 @@ impl TreeState {
                 "files",
                 Some(paths.len() as u64),
             );
-            for (index, (path, known_bytes)) in paths.into_iter().enumerate() {
-                progress.set(index as u64);
+            for (path, known_bytes) in paths {
                 if !lfs.matches(&path).map_err(|err| CheckoutError::Other {
                     message: "Failed to match LFS attributes".to_owned(),
                     err: err.into(),
                 })? {
+                    progress.advance(1);
                     continue;
                 }
                 let bytes = if let Some(bytes) =
@@ -325,6 +325,7 @@ impl TreeState {
                 } else {
                     let value = self.tree.path_value(&path).await?;
                     let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+                        progress.advance(1);
                         continue;
                     };
                     crate::lfs::state::small_contents(&self.store, id)
@@ -337,6 +338,7 @@ impl TreeState {
                 if let Some(pointer) = Pointer::parse(&bytes) {
                     discovered.insert(path, PendingLfsFile { bytes, pointer });
                 }
+                progress.advance(1);
             }
         }
 
@@ -500,6 +502,7 @@ impl TreeState {
         matcher: &dyn Matcher,
         best_effort: bool,
     ) -> Result<(CheckoutStats, bool), CheckoutError> {
+        let _checkout = self.store.progress().stage("Updating LFS checkout");
         if self
             .pending_lfs_checkout
             .as_mut()
@@ -512,8 +515,9 @@ impl TreeState {
         // checkout must still discover all the other pending pointers.
         let partial = self.pending_lfs_checkout.is_none()
             && !matches!(matcher.visit(RepoPath::root()), Visit::AllRecursively);
-        let _progress = self.store.progress().stage("Finding LFS pointers");
+        let discovery = self.store.progress().stage("Finding LFS pointers");
         let changed = self.refresh_pending_lfs(matcher).await?;
+        drop(discovery);
         let result = self.materialize_pending_lfs(matcher, best_effort).await;
         if partial {
             self.pending_lfs_checkout = None;

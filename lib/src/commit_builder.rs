@@ -539,7 +539,11 @@ async fn write_to_store(
     sign_settings: &SignSettings,
 ) -> BackendResult<Commit> {
     let should_sign = store.signer().can_sign() && sign_settings.should_sign(&commit);
-    let sign_fn = |data: &[u8]| store.signer().sign(data, sign_key);
+    let sign_fn = |data: &[u8]| {
+        // The signer may read a passphrase from the controlling terminal.
+        let _prompt = store.progress().suspend_terminal();
+        store.signer().sign(data, sign_key)
+    };
 
     // Commit backend doesn't use secure_sig for writing and enforces it with an
     // assert, but sign_settings.should_sign check above will want to know

@@ -3107,7 +3107,19 @@ fn test_gitignores_ignored_directory_already_tracked() -> TestResult {
         second_nested_path.to_fs_path_unchecked(&workspace_root),
         "first",
     )?;
-    let new_tree = test_workspace.snapshot()?;
+    let visited = std::sync::Mutex::new(Vec::new());
+    let record = |path: &RepoPath| visited.lock().unwrap().push(path.to_owned());
+    let (new_tree, _) = test_workspace.snapshot_with_options(&SnapshotOptions {
+        progress: Some(&record),
+        ..empty_snapshot_options()
+    })?;
+    let paths = visited.into_inner().unwrap();
+    for tracked in [first_nested_path, second_nested_path, modified_normal_path] {
+        assert_eq!(
+            paths.iter().filter(|path| path.as_ref() == tracked).count(),
+            1
+        );
+    }
     let expected_tree = create_tree_with(&repo, |builder| {
         builder.file(gitignore_path, "/ignored/\n");
         builder.file(first_nested_path, "updated");

@@ -499,7 +499,9 @@ async fn load_impl(
     let mut staged = Vec::new();
     let mut targets = Vec::new();
     let mut states = std::collections::HashMap::new();
-    let total = (!recursive).then_some(selected.len() as u64);
+    // Explicit nested paths also enqueue children after their parents have
+    // been inspected, even when --recursive is absent.
+    let total = (!recursive && requested.is_subset(&found)).then_some(selected.len() as u64);
     let progress = ui
         .progress()
         .start("Loading submodules", "submodules", total);

@@ -719,7 +719,7 @@ pub async fn cmd_gerrit_upload(
         // how do we get better errors from the remote? 'git push' tells us
         // about rejected refs AND ALSO '(nothing changed)' when there are no
         // changes to push, but we don't get that here.
-        let _progress = ui.progress().stage("Pushing Git references");
+        let push = ui.progress().stage("Pushing Git references");
         let push_stats = git::push_updates(
             tx.repo_mut(),
             subprocess_options.clone(),
@@ -750,6 +750,7 @@ pub async fn cmd_gerrit_upload(
                 user_error_with_message("Internal git error while pushing to gerrit", err)
             }
         })?;
+        drop(push);
         print_push_stats(ui, &push_stats)?;
         if !push_stats.all_ok() {
             return Err(user_error("Failed to push all changes to gerrit"));

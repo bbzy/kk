@@ -14,18 +14,38 @@ fn main() -> std::io::Result<()> {
     {
         use std::io::Write as _;
         let gate = std::path::PathBuf::from(path);
-        eprintln!("Fetching reference test");
+        eprintln!(
+            "Fetching reference {}",
+            args.last().unwrap().to_string_lossy()
+        );
+        let terminal = std::env::var_os("KK_TEST_TERMINAL");
+        if let Some(path) = &terminal {
+            let mut tty = std::fs::OpenOptions::new().write(true).open(path)?;
+            write!(tty, "Git password: ")?;
+            std::thread::sleep(Duration::from_millis(750));
+            writeln!(tty, "answered")?;
+        }
         if std::env::var_os("GIT_LFS_FORCE_PROGRESS").is_some() {
             print!("Downloading LFS objects:  25% (1/4), 4 MB | 2 MB/s\r");
             std::io::stdout().flush()?;
+            if terminal.is_some() {
+                std::thread::sleep(Duration::from_millis(750));
+            }
             let deadline = Instant::now() + Duration::from_secs(15);
             while !gate.join("resume").exists() {
+                // The interrupt test can drop its temporary directory after kk exits.
+                if !gate.try_exists()? {
+                    return Ok(());
+                }
                 assert!(Instant::now() < deadline, "LFS transfer was never resumed");
                 std::thread::sleep(Duration::from_millis(10));
             }
             println!("Downloading LFS objects: 100% (4/4), 16 MB | 2 MB/s, done.");
         }
         if gate.join("fail").exists() {
+            eprint!("remote: rejected by policy\r\n");
+            eprintln!("Fetching reference refs/heads/topic failed: access denied");
+            eprintln!("error transferring sample: remote missing object");
             println!("transfer failed after first object");
             std::process::exit(1);
         }

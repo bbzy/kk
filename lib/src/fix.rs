@@ -208,6 +208,7 @@ pub async fn fix_files(
     // reliably produce well formatted code anyway. Deduplicating inputs helps
     // to prevent quadratic growth in the number of tool executions required for
     // doing this in long chains of commits with disjoint sets of modified files.
+    let progress = repo_mut.store().progress().stage("Selecting files to fix");
     let commits: Vec<_> = RevsetExpression::commits(root_commits.clone())
         .descendants()
         .evaluate(repo_mut)?
@@ -221,6 +222,7 @@ pub async fn fix_files(
         "looking for files to fix in commits:"
     );
 
+    progress.set_counter("commits", Some(commits.len() as u64));
     // Determine the base commit(s) for each commit.
     let base_commit_map = get_base_commit_map(&commits).await?;
 
@@ -233,11 +235,6 @@ pub async fn fix_files(
 
     let mut unique_files_to_fix: HashSet<FileToFix> = HashSet::new();
     let mut commit_paths: HashMap<CommitId, HashSet<RepoPathBuf>> = HashMap::new();
-    let progress = repo_mut.store().progress().start(
-        "Selecting files to fix",
-        "commits",
-        Some(commits.len() as u64),
-    );
     for commit in commits.iter().rev() {
         let mut paths: HashSet<RepoPathBuf> = HashSet::new();
 

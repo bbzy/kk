@@ -203,7 +203,10 @@ impl UiOutput {
 }
 
 pub enum UiStdout<'a> {
-    Terminal(StdoutLock<'static>),
+    Terminal(
+        StdoutLock<'static>,
+        Option<jj_lib::progress::TerminalSuspension>,
+    ),
     Paged(&'a ChildStdin),
     Builtin(&'a PipeWriter),
     Buffered(OutputBuffer),
@@ -213,7 +216,7 @@ pub enum UiStdout<'a> {
 impl UiStdout<'_> {
     /// Whether the command's own stdout is redirected to a regular file.
     pub(crate) fn is_regular_file(&self) -> bool {
-        let Self::Terminal(stdout) = self else {
+        let Self::Terminal(stdout, _) = self else {
             return false;
         };
         #[cfg(unix)]
@@ -237,7 +240,7 @@ pub enum UiStderr<'a> {
 macro_rules! for_outputs {
     ($ty:ident, $output:expr, $pat:pat => $expr:expr) => {
         match $output {
-            $ty::Terminal($pat) => $expr,
+            $ty::Terminal($pat, ..) => $expr,
             $ty::Paged($pat) => $expr,
             $ty::Builtin($pat) => $expr,
             $ty::Buffered($pat) => $expr,
@@ -529,8 +532,11 @@ impl Ui {
     pub fn stdout(&self) -> UiStdout<'_> {
         match &self.output {
             UiOutput::Terminal { stdout, .. } => {
-                self.progress.clear();
-                UiStdout::Terminal(stdout.lock())
+                // A redraw between clearing the line and flushing stdout
+                // could leave a suffix of the frame in the command's result.
+                let guard = (self.progress().is_enabled() && stdout.is_terminal())
+                    .then(|| self.progress().suspend_terminal());
+                UiStdout::Terminal(stdout.lock(), guard)
             }
             UiOutput::Paged { child_stdin, .. } => UiStdout::Paged(child_stdin),
             UiOutput::BuiltinPaged { out_wr, .. } => UiStdout::Builtin(out_wr),
@@ -562,7 +568,8 @@ impl Ui {
     /// Labels added to the returned formatter should be removed by caller.
     /// Otherwise the last color would persist.
     pub fn stdout_formatter(&self) -> Box<dyn Formatter + '_> {
-        for_outputs!(UiStdout, self.stdout(), w => self.new_formatter(w))
+        // Keep the terminal guard in the formatter for its whole lifetime.
+        self.new_formatter(self.stdout())
     }
 
     /// Locked stderr stream.
@@ -606,6 +613,11 @@ impl Ui {
 
     pub(crate) fn progress(&self) -> &jj_lib::progress::Progress {
         &self.progress.reporter
+    }
+
+    pub(crate) fn progress_suspender(&self) -> impl Fn() -> crate::progress::Suspension + use<> {
+        let manager = self.progress.clone();
+        move || manager.suspend()
     }
 
     pub(crate) fn suspend_progress(&self) -> crate::progress::Suspension {
@@ -874,7 +886,7 @@ impl<W> ProgressOutput<W> {
 
     pub fn term_width(&self) -> Option<u16> {
         // Terminal can be resized while progress is displayed, so don't cache it.
-        self.term_width.or_else(term_width)
+        self.term_width.or_else(progress_term_width)
     }
 
     /// Construct a guard object which writes `text` when dropped. Useful for
@@ -926,8 +938,30 @@ fn format_error_with_sources(err: &dyn error::Error) -> impl fmt::Display {
     iter::successors(Some(err), |&err| err.source()).format(": ")
 }
 
+fn progress_term_width() -> Option<u16> {
+    // stdout may be piped or point at a different terminal. A progress
+    // frame must fit on one row of the actual stderr terminal.
+    #[cfg(unix)]
+    {
+        let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+        // SAFETY: TIOCGWINSZ initializes the supplied winsize on success.
+        if unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
+            // SAFETY: the successful ioctl above populated the structure.
+            let width = unsafe { size.assume_init() }.ws_col;
+            if width > 0 {
+                return Some(configured_width().unwrap_or(width).min(width));
+            }
+        }
+    }
+    term_width()
+}
+
+fn configured_width() -> Option<u16> {
+    env::var("COLUMNS").ok().and_then(|s| s.parse().ok())
+}
+
 fn term_width() -> Option<u16> {
-    if let Some(cols) = env::var("COLUMNS").ok().and_then(|s| s.parse().ok()) {
+    if let Some(cols) = configured_width() {
         Some(cols)
     } else {
         crossterm::terminal::size().ok().map(|(cols, _)| cols)
