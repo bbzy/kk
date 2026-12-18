@@ -4395,9 +4395,9 @@ impl FileSnapshotter<'_> {
         if let Some(lfs) = self.lfs
             && conversion.is_lfs
         {
-            let pointer = lfs
-                .cache
-                .clean(&mut AllowStdIo::new(file))
+            // Keep the 64 KiB LFS buffer out of recursive Rayon scan frames.
+            // Allocate it only when a file actually needs cleaning.
+            let pointer = Box::pin(lfs.cache.clean(&mut AllowStdIo::new(file)))
                 .await
                 .map_err(|err| SnapshotError::Other {
                     message: format!("Failed to capture LFS content at {}", disk_path.display()),
