@@ -235,6 +235,7 @@ fn test_snapshot_batches_lfs_pointers_without_packing_payloads() -> TestResult {
     for i in 0..80 {
         work.write_file(format!("{i}.bin"), format!("payload {i}\n"));
     }
+
     work.write_file("duplicate.bin", "payload 0\n");
     let missing = format!(
         "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 123\n",

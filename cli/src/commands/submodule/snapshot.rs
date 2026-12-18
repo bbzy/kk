@@ -429,6 +429,7 @@ fn fingerprint(
             for collection in ["placements", "module-paths"] {
                 inputs.push(scope.record_revision(collection).ok()?.to_le_bytes().to_vec());
             }
+
             let states = SubmoduleStates::load_managed(&scope).ok()?;
             for (path, state) in &states.modules {
                 inputs.push(path.as_bytes().to_vec());

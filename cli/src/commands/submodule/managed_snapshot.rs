@@ -363,6 +363,7 @@ impl Observer<'_> {
                     }
                 }));
             }
+
             let mut error = None;
             let mut results = Vec::with_capacity(tasks.len());
             for receiver in receivers.iter().cycle().take(tasks.len()) {
@@ -396,6 +397,7 @@ impl Observer<'_> {
                     cancelled.store(true, std::sync::atomic::Ordering::Release);
                 }
             }
+
             // Drain every report stream even after errors, so no worker remains
             // blocked while the scoped threads are joined.
             for handle in handles {

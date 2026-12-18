@@ -2785,8 +2785,10 @@ impl TreeState {
                 if tracked_lfs.is_some_and(|paths| !paths.contains(&path)) {
                     return Ok(None);
                 }
+
                 touched_lfs = true;
             }
+
             file_replacements &= update.replaces_file && !has_snapshot_control_component(&path);
             let value = update.value;
             if let Some(verified) = verified_attributes
@@ -3255,6 +3257,7 @@ fn tracked_lfs_paths(
         {
             return None;
         }
+
         let Some(state) = states.get(path) else {
             // Recreating a file can also notify its parent directory. Keep
             // both in the matcher. Every leaf must still have a file state,
@@ -3262,15 +3265,18 @@ fn tracked_lfs_paths(
             if files.visit(path).is_nothing() {
                 return None;
             }
+
             continue;
         };
         if state.conversion_policy == 0 || !state.is_regular_file() {
             return None;
         }
+
         if state.conversion_policy == FileState::LFS_POLICY {
             lfs.insert(path.clone());
         }
     }
+
     Some(lfs)
 }
 
@@ -3290,6 +3296,7 @@ fn checkout_preserves_coverage(
     {
         return false;
     }
+
     // A pin replacement does not touch the owner's files. Each module
     // independently validates its checkout and file-state token.
     if matches!(before.as_normal(), Some(TreeValue::GitSubmodule(_)))
@@ -3297,6 +3304,7 @@ fn checkout_preserves_coverage(
     {
         return state.is_none_or(|state| state.file_type == FileType::GitSubmodule);
     }
+
     // A replacement under the same LFS policy can carry the old clock.
     // Never transfer coverage across a conversion or a conflict.
     if lfs_match == Some(true) {
@@ -3306,6 +3314,7 @@ fn checkout_preserves_coverage(
                 state.conversion_policy == FileState::LFS_POLICY && state.is_regular_file()
             });
     }
+
     matches!(
         before.as_resolved(),
         Some(None | Some(TreeValue::File { .. }))
@@ -4399,6 +4408,7 @@ impl FileSnapshotter<'_> {
             if let Some(batch) = self.blob_batch {
                 return Ok(batch.stage_lfs_conversion(pointer.as_slice()).await?);
             }
+
             return Ok(self
                 .store()
                 .write_file(path, &mut pointer.as_slice())

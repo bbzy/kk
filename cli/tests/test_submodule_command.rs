@@ -5184,6 +5184,7 @@ fn test_watchman_parent_snapshot_ordinary_edits_do_not_copy_lfs_paths() -> testu
         assert_parent_snapshot_pointer(&parent, "assets/data.bin", contents);
         assert!(!parent.root().join(".kklfs").exists());
     }
+
     assert_eq!(count()?, before);
 
     // The notification names a known ordinary file, but the scan finds a deletion.
@@ -5307,6 +5308,7 @@ fn test_watchman_parent_snapshot_after_module_restore(by_path: bool) {
     } else {
         watchman_command(&parent, &["op", "restore", &op]).success();
     }
+
     assert_eq!(child.read_file("file"), "original\n");
 
     child.write_file("file", "second child edit\n");
@@ -5343,6 +5345,7 @@ fn test_watchman_parent_snapshot_after_lfs_restore(by_path: bool) {
     } else {
         watchman_command(&parent, &["op", "restore", &op]).success();
     }
+
     assert_eq!(parent.read_file("asset.bin"), "original\n");
 
     let contents = "edited after restoring the original\n";
