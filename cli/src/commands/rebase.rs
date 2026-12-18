@@ -407,8 +407,14 @@ pub(crate) async fn cmd_rebase(
     let mut computed_move = compute_move_commits(tx.repo(), &loc).await?;
     let mut abandoned_report = None;
     if !args.keep_divergent {
-        let abandoned_divergent =
-            find_duplicate_divergent_commits(tx.repo(), &loc.new_parent_ids, &loc.target).await?;
+        // Planning hasn't changed the view. The read-only repo shares one
+        // reachability index across all the change IDs in this rebase.
+        let abandoned_divergent = find_duplicate_divergent_commits(
+            tx.base_repo().as_ref(),
+            &loc.new_parent_ids,
+            &loc.target,
+        )
+        .await?;
         computed_move.record_to_abandon(abandoned_divergent.iter().map(Commit::id).cloned());
         if !abandoned_divergent.is_empty()
             && let Some(formatter) = ui.status_formatter()
