@@ -1,6 +1,26 @@
 # KK XXL 基准 v1
 
-[本轮报告](REPORT.md) · [全部统计](baseline/timings.tsv) · [原始样本](baseline/samples.tsv) · [设备](baseline/device.txt)
+## 正式比较必须使用全优化发布版
+
+从 2026 年 12 月 19 日起，新比较的固定参照为 [`c1e20490`](release-2026-12-19/README.md)，使用 [已验证的结果目录](release-2026-12-19/baseline/)。[同轮对照](release-2026-12-19/head-to-head.tsv) 和 [续接历史表](release-2026-12-19/comparison.tsv) 可直接查阅。
+
+**固定参照、同轮对照和候选的 KK 都必须按同一套全优化参数构建。** 在 bpg 用 `cor craft` 的发布流程构建 Linux x86_64，在 py 的隔离 XXL 副本测量。产品包用 `cargo build --release --locked -p jj-cli --bin kk --target x86_64-unknown-linux-gnu`，对应以下 Cargo 发布配置。
+
+```toml
+[profile.release]
+opt-level = 3
+codegen-units = 1
+incremental = false
+lto = "fat"
+```
+
+1. 在构建环境中核对 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`、`CARGO_PROFILE_RELEASE_INCREMENTAL=false`、`CARGO_PROFILE_RELEASE_LTO=fat` 或效果相同的设置。使用同一工具链、目标和特性集，沿用默认线程栈。核对实际构建参数和安装产物的 SHA-256，记录源码提交、依赖锁文件及工具版本。仅指定 `--release` 无法证明优化设置一致。
+2. 用相同输入、设备、缓存起点、场景顺序和采样规则，同轮重跑对照及候选。Watchman 仍分关和开两组，S07 仅开。与本次全优化结果比较时，沿用 `benchmark/v2` 的 `drivers/final-run.nu` 和 `drivers/spaced.nu`，确保 L09 开 Watchman 时相邻轮次在计时外补足 1.1 秒。异常中止或扩大线程栈的诊断单列。
+3. 缺少全优化对照时，按相同发布参数重新构建并测量。配置不同或无法核实的旧成绩只作历史记录，不用于计算正式优化收益。将新列按日期追加到上述历史表的副本，保留原始样本。
+
+## 原始 v1 记录
+
+[2026-12-15 历史报告](REPORT.md) · [全部统计](baseline/timings.tsv) · [原始样本](baseline/samples.tsv) · [设备](baseline/device.txt)
 
 基准工具、样本与报告统一保存在 `benchmark/v1`。后续版本依次使用
 `benchmark/v2`、`benchmark/v3` 等书签。每版在[构建记录](baseline/BUILD.md)
@@ -24,7 +44,7 @@
 - `git fast-import` 仅构造合成的裸源仓，Git 只读命令核验对象。
   工作副本、书签、模块、快照和重写由实际 KK CLI 管理。
 
-## 复测
+## 复测原版 v1 负载
 
 只在独立空目录操作。工具会改写合成数据、切换子模块、还原 operation，
 并撤销测试根的 Watchman 监控。禁止以现有开发仓为测试目录。
@@ -32,11 +52,10 @@
 bpg 的构建用 `cor craft`，共用该仓已有的同步目录，预留一个编译核心。
 构建脚本保存在本地 `.cor`，通过 craft-files 传送，不提交机器配置。
 
-1. 以待测的 KK 提交构建 Linux x86_64 的 jj-cli 二进制 kk。
-   复现 v1 时使用[构建记录](baseline/BUILD.md)中的实测提交。
-   Cargo 使用 release、locked、16 个 codegen units 和增量编译。
-   核对构建版本和二进制摘要。在本目录以 Cargo 的 locked、offline、
-   release 模式编译 kk-xxl 和独立的 kk-evidence，并运行单元测试和 Clippy。
+1. 按上面的全优化配置构建对照和候选。仅复现 2026 年 12 月 15 日的历史成绩时，
+   沿用[当时的提交和构建选项](baseline/BUILD.md)（CGU 16、开启增量）。
+   在本目录以 Cargo 的 locked、offline、release 模式编译 kk-xxl 和独立的 kk-evidence，
+   并运行单元测试和 Clippy。
 2. 从 bpg 直接拉取 kk、kk-xxl、Cargo.lock、revision、toolchain 和
    SHA256 到 py。SHA256 使用 sha256sum 格式，覆盖上述 5 个输入。
    将 SHA256 另存为 generate.SHA256。另传 kk-evidence 及其摘要 evidence.SHA256
@@ -137,15 +156,15 @@ GNU time 的墙钟秒、用户秒、系统秒、峰值 RSS KiB、输入和输出
 `timings.tsv` 给出首轮、有效轮次的中位数和范围以及各资源中位数。
 同年同日的多次基准也须使用不同目录。
 
-对同一台设备的 v1 基线、直接父版、候选版，依次传入三个已验证的
-results 目录。保留原始记录并另存新对比表。例如在 py 上执行
+对同一台设备的全优化固定参照、同轮对照、候选版，依次传入三个已验证的
+results 目录。保留原始记录并另存新对比表。例如在 py 上将本书签的 `benchmarks/v1` 放入独立目录，进入该目录后执行
 
 ```nu
-./kk-xxl compare v1/results before/results after/results | save comparison.tsv
+/data/tmp/kk-bench-v1/kk-xxl compare release-2026-12-19/baseline before/results after/results | save comparison.tsv
 ```
 
 设备配置、输入指纹、历史构成、样本数和摘要必须匹配。
-单次收益 = 1 − 候选 / 直接父版，累计收益 = 1 − 候选 / v1。
+单次收益 = 1 − 候选 / 同轮对照，累计收益 = 1 − 候选 / 全优化固定参照。
 正值表示耗时减少。跨设备数据分表呈现，不做归一化。
 对比表基于稳态中位数。L06 和 L10 另比较重建仓后第一组的
 `first_ms`、首轮峰值内存和文件体积变化，不能只看热缓存下的结果。
