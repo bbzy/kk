@@ -1,13 +1,34 @@
 # KK XXL 基准 v2
 
-[报告](REPORT.md) · [交互对照](compare.html) · [61 组对照](head-to-head.tsv) · [Watchman 专项](paired/summary.tsv) · [版本与构建](baseline/BUILD.md) · [设备](baseline/device.txt)
+## 正式比较必须使用全优化发布版
 
-本地书签 `benchmark/v2` 保存基准工具、原始样本与本轮结果，产品代码与任务开始时 `bbzy/kk` 的 `99c6c096` 一致。对照 A 为封存的 v1，B 为 2026 年 12 月 17 日 py 上已安装的版本。两者均复制到独立目录后核对 SHA-256。和 v1 一样，只有一个 XXL 合成仓，不访问业务仓或远程 LFS 服务。
+从 2026 年 12 月 19 日起，新比较的固定参照为 [`c1e20490`](release-2026-12-19/README.md)，使用 [已验证的结果目录](release-2026-12-19/baseline/)。[同轮对照](release-2026-12-19/head-to-head.tsv) 和 [续接历史表](release-2026-12-19/comparison.tsv) 可直接查阅。[Watchman 专项](release-2026-12-19/paired/comparison.tsv) 单列。
+
+**固定参照、同轮对照和候选的 KK 都必须按同一套全优化参数构建。** 在 bpg 用 `cor craft` 的发布流程构建 Linux x86_64，在 py 的隔离 XXL 副本测量。产品包用 `cargo build --release --locked -p jj-cli --bin kk --target x86_64-unknown-linux-gnu`，对应以下 Cargo 发布配置。
+
+```toml
+[profile.release]
+opt-level = 3
+codegen-units = 1
+incremental = false
+lto = "fat"
+```
+
+1. 在构建环境中核对 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`、`CARGO_PROFILE_RELEASE_INCREMENTAL=false`、`CARGO_PROFILE_RELEASE_LTO=fat` 或效果相同的设置。使用同一工具链、目标和特性集，沿用默认线程栈。核对实际构建参数和安装产物的 SHA-256，记录源码提交、依赖锁文件及工具版本。仅指定 `--release` 无法证明优化设置一致。
+2. 用相同输入、设备、缓存起点、场景顺序和采样规则，同轮重跑对照及候选。Watchman 仍分关和开两组，S07 仅开。异常中止或扩大线程栈的诊断单列。
+3. 缺少全优化对照时，按相同发布参数重新构建并测量。配置不同或无法核实的旧成绩只作历史记录，不用于计算正式优化收益。将新列按日期追加到上述历史表的副本，保留原始样本。
+
+在 py 上将本书签的 `benchmarks/v2` 放入独立目录，进入该目录后用 `/data/tmp/kk-bench-v1/kk-xxl compare release-2026-12-19/baseline before/results after/results` 比较这三份已验证的结果。工具输出的 `v1_ms` 取自首个目录。专项沿用 8 对顺序，另存新表。设备或输入不一致时另表记录。
+
+## 原始 v2 记录
+
+[2026-12-17 历史报告](REPORT.md) · [交互对照](compare.html) · [61 组对照](head-to-head.tsv) · [Watchman 专项](paired/summary.tsv) · [版本与构建](baseline/BUILD.md) · [设备](baseline/device.txt)
+
+本地书签 `benchmark/v2` 的原始报告记录 12 月 17 日的测量，产品代码与任务开始时 `bbzy/kk` 的 `99c6c096` 一致。对照 A 为封存的 v1，B 为 2026 年 12 月 17 日 py 上已安装的版本。两者均复制到独立目录后核对 SHA-256。和 v1 一样，只有一个 XXL 合成仓，不访问业务仓或远程 LFS 服务。
 
 - [historical](historical/) 是 12 月 15 日的固定 v1 样本。[control](control/) 是同轮先跑的 v1，[baseline](baseline/) 是 v2。每份 `validated` 保留原始 `results/samples.tsv` 文件名，比较工具验证摘要时按同目录的 `samples.tsv` 读取。
 - [comparison.tsv](comparison.tsv) 逐字保留[此前 135 列](drivers/history.tsv)，追加本轮 A、B 各 12 列及 3 个比较值。首 14 列取自 v1。三方对照中的 `v1_ms` 为历史 v1，`parent_ms` 为同轮 A，`candidate_ms` 为 B。`saved_pct` 是 100 × (A − B) / A，负值表示变慢。累计列以历史 v1 为分母。速度倍数为 A / B。
 - [paired](paired/) 单独保存两项新增负载和原 S02 的交错复测。其 [comparison.tsv](paired/comparison.tsv) 保留[上轮专项的 17 列](drivers/paired-history.tsv)，追加日期和版本明确的 4 列。原表的 `change_pct` 是耗时增幅，新列 `saved_pct` 是耗时降幅。上轮专项的 A 和 B 分别是 `990e8389` 与 `6aa459fc`，本轮为 `c2ed28dd` 与 `a770de36`。
-- 往后比较时以 `baseline` 为固定起点，并保留同轮对照。请在新目录续接两张历史表。设备或输入不一致时另表记录。
 
 ## 输入
 
@@ -79,7 +100,9 @@
 
 在 bpg 复用已有 cor 目录，通过 `cor craft` 构建，保留 1 核。远程构建脚本仅放本地未跟踪的 .cor，并通过 craft-files 传送。独立的 Cargo workspace 沿用 v1 核心包和锁文件。在本目录对所有目标执行 release、locked、offline 的测试、Clippy 和构建。专用 [Watchman 客户端](support/watchman.rs) 单独用 Rust 2024 的优化模式编译。它只连接可执行文件同级 `daemon/sock`，禁止自动启动和本地回退。主测试实际使用 v1 原封存的 kk-xxl 和 kk-evidence。
 
-## 从封存材料重跑
+## 复现 2026 年 12 月 17 日的历史测量
+
+以下 `stage.nu` 固定使用封存的两个旧程序。新一轮正式比较需另备全优化的对照和候选，不能直接沿用这两个文件。
 
 只在 py 上使用。需要 GNU time、GNU coreutils、Git、Nu、Watchman、systemd、getfacl、setfacl、rsync、strace、eu-stack、readelf、c++filt、至少 100 GiB 可用空间和 400 万个可用 inode。需保留 `/data/tmp/kk-bench-v1` 与 `/data/tmp/kk-bench-v2` 两份封存。脚本会改写合成副本、还原操作、切换模块和撤销专用监听。禁止在日常仓库或封存根直接执行驱动。
 

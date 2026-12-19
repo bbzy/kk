@@ -1,0 +1,7 @@
+scenario	version	n	median_ms	p95_ms
+restored	control	80	257.042	266.381
+restored	candidate	80	205.130	214.481
+continuous	control	80	207.626	217.259
+continuous	candidate	80	206.994	214.526
+path	control	80	257.668	270.826
+path	candidate	80	205.461	214.549
