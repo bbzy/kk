@@ -1,0 +1,95 @@
+Fri Dec 18 20:59:33 UTC 2026
+pyanodons
+Linux pyanodons 6.6.119-49.27.tl4.x86_64 #1 SMP Mon Jun 22 12:02:51 CST 2026 x86_64 x86_64 x86_64 GNU/Linux
+NAME="TencentOS Server"
+VERSION="4"
+ID="tencentos"
+ID_LIKE="tencentos"
+VERSION_ID="4"
+PLATFORM_ID="platform:tl4"
+PRETTY_NAME="TencentOS Server 4"
+TENCENTOS_UPDATE_ID="6"
+ANSI_COLOR="0;31"
+CPE_NAME="cpe:/o:tencentos:tencentos:4"
+HOME_URL="https://cloud.tencent.com/product/ts"
+BUG_REPORT_URL="https://cloud.tencent.com/product/ts"
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           48 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  32
+On-line CPU(s) list:                     0-31
+Vendor ID:                               AuthenticAMD
+BIOS Vendor ID:                          Smdbmds
+Model name:                              AMD EPYC 7K62 48-Core Processor
+BIOS Model name:                         3.0  CPU @ 2.0GHz
+BIOS CPU family:                         1
+CPU family:                              23
+Model:                                   49
+Thread(s) per core:                      2
+Core(s) per socket:                      16
+Socket(s):                               1
+Stepping:                                0
+BogoMIPS:                                5190.24
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm rep_good nopl cpuid extd_apicid amd_dcm tsc_known_freq pni pclmulqdq ssse3 fma cx16 sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw topoext ibpb vmmcall fsgsbase bmi1 avx2 smep bmi2 rdseed adx smap clflushopt sha_ni xsaveopt xsavec xgetbv1 arat
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               512 KiB (16 instances)
+L1i cache:                               512 KiB (16 instances)
+L2 cache:                                64 MiB (16 instances)
+L3 cache:                                64 MiB (4 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-31
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Indirect target selection: Not affected
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Mitigation; untrained return thunk; SMT vulnerable
+Vulnerability Spec rstack overflow:      Vulnerable: Safe RET, no microcode
+Vulnerability Spec store bypass:         Vulnerable
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Retpolines; IBPB conditional; STIBP disabled; RSB filling; PBRSB-eIBRS Not affected; BHI Not affected
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+32
+MemTotal:       65312424 kB
+MemAvailable:   56944264 kB
+SwapTotal:             0 kB
+NAME    SIZE ROTA MODEL
+vda     100G    1 
+`-vda1  100G    1 
+vdb    1000G    1 
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/vdb       ext4  984G  768G  176G  82% /data
+Filesystem     Inodes IUsed IFree IUse% Mounted on
+/dev/vdb          63M   38M   25M   61% /data
+TARGET FSTYPE SOURCE   OPTIONS
+/data  ext4   /dev/vdb rw,relatime
+1600000
+128
+20261122.093329.0
+kk 0.48.0-ae6fd4a498be67617b6ddd6722d731766bc86085
+git version 2.43.7
+0.117.0
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: x86_64-unknown-linux-gnu
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+dc829c2fa58ae746cbf317de0ce82d011d26cf09540d8a3f45657bd6ffb7f9c6  Cargo.lock
+92dc68be531ae3e7c5885ec568e6363e78b592380b1ed5e817f1fe7d434e6e46  kk
+934c5521f874d4d6f5cab07c456f6932dbe7aa9bef345849a86e32024b14dbcf  revision
+1bb0bb55c9ce0742e66ba0ed1e0d9eeb980f6b019e02be13ba44b3624216006e  toolchain
+e5ff12447a5c783e1834a4c217a5952fc1a454b0da189ac51ae221fef8e67055  kk-xxl
+3ac2ae5b54b01a9717f2af48d7a96137aeb5b0515c2c3774fa9ae87e1ce10f87  lfs.tsv
+dce428ece831a39286584ff7a66b84e0b4140bcd9e3237f99544edc902a79b13  origins.tsv
+7d59c5cead1b3d3af331646d534cf9817e56d50b
